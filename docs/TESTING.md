@@ -1,0 +1,87 @@
+# Forge — manual test plan
+
+Run this in a **new Claude Code session** (desktop Code tab) opened on a throwaway project. Tick each box; note anything that differs from **Expect**.
+
+**Tokens:** steps marked **◆** use your Claude plan. Everything else is free: Python scripts and the local board, no model involved. The one real run (part F) uses Haiku at low effort to keep it small.
+
+---
+
+## A · Setup (terminal, free)
+
+```bash
+mkdir -p path/to/my-project && cd path/to/my-project
+git init -q && mkdir src tests && touch src/__init__.py tests/__init__.py
+git add -A && git commit -qm "empty project"
+ls -la ~/.claude/skills/forge     # should point to path/to/forge/skills/forge
+```
+
+- [ ] A1 · The link exists. Worktrees need at least one commit, so the commit above matters.
+- [ ] A2 · Open a **new** Code-tab session with `path/to/my-project` as its folder.
+
+## B · Skill loads, stage 0 ◆
+
+| # | Say in the new chat | Expect |
+|---|---|---|
+| B1 | `Let's plan a small feature with Forge` | Claude runs `forge.py status`, finds no `.forge/`, and offers `init` |
+| B2 | `yes, call it Slugify` | `.forge/` created; status card shows V-01 · stage 0 |
+| B3 | Answer its interview briefly | A profile is saved; questions come one at a time, not a long survey |
+| B4 | `Should slugify keep accents (é→e) or drop them?` | An options table with pros, cons and effort, saved as `DEC-001` with status open. **Claude does not pick one** |
+| B5 | Pick an option in chat, with your reason | `DEC-001` decided, with your words as the rationale |
+
+## C · Stage 1 requirements ◆
+
+| # | Do | Expect |
+|---|---|---|
+| C1 | `Requirement: slugify("Hello World!") returns "hello-world"` | `REQ-001` with proposed acceptance criteria and review notes. **No application code written** |
+| C2 | `Start the Forge board` | Board starts in the background; you get http://127.0.0.1:7777 |
+| C3 | Board → Requirements → open REQ-001 → answer each review note → **Approve** | Answer shows ✓; Approve works only once every note is answered |
+| C4 | **Freeze version** | V-01 frozen; Overview stage 1 gates all ✓ |
+
+## D · Board features (free, unless marked)
+
+- [ ] D1 · Overview → click any `REQ-`/`DEC-` link: it opens that item and highlights it.
+- [ ] D2 · Overview → **Set budget** → 150000: the card shows "0 of 150k budget".
+- [ ] D3 · REQ-001 → **Discuss with Claude** → write a question → **Send**: chip "Waiting for Claude".
+- [ ] D4 ◆ · In chat: `Forge: answer discussions`. Expect: within about 2 s the reply appears on the board, with bullets and under 180 words.
+- [ ] D5 · Write a conclusion → **Record conclusion**: green "Conclusion" message.
+- [ ] D6 ◆ · In chat: `continue`. Expect: Claude proposes edits from your conclusion and **waits for your OK** before changing REQ-001.
+- [ ] D7 · Terminal: `python3 path/to/forge/skills/forge/scripts/forge.py discuss REQ-001` prints the whole thread.
+
+## E · Stage 2 pipeline ◆
+
+| # | Do | Expect |
+|---|---|---|
+| E1 | `Propose a pipeline: one tests agent and one builder, both haiku · low` | Claude explains options; the pipeline is yours to place |
+| E2 | Board → Pipeline → drag blocks, drag empty space to pan, scroll | Canvas scrolls and pans; position kept when you switch views and come back |
+| E3 | Drag REQ-001 onto the builder; wire a validator to it from its dot; command `python3 -m unittest`; tests `tests/**` | Edge drawn; inspector updates |
+| E4 | Leave a test criterion unchecked → **Save** | Pre-flight **error**: the criterion isn't covered. Fix it, save again → 0 errors |
+| E5 | Builder with an empty "Files it may change" | Pre-flight **warning** |
+
+## F · Stage 3 real run ◆ (the main token cost)
+
+| # | Do | Expect |
+|---|---|---|
+| F1 | **▶ Start run** → copy → paste `Forge: run PIPE-V01` in chat | Claude records the run and starts agents with the models you chose |
+| F2 | Watch Pipeline and Runs while it runs | Blocks pulse; loop boxes fill; event log grows live; duration ticks |
+| F3 | `git branch` in the terminal | `forge/RUN-0001/AG-1` etc. exist; `main` untouched |
+| F4 | Runs → **Prompts sent** → open one | The exact prompt the agent received |
+| F5 | If a check failed | A `FLAG-…` appears; the next loop gets it back; clicking the flag ID opens its history |
+| F6 | After the run | Overview budget card shows RUN-0001's tokens and the % of budget; requirement statuses passing or failing |
+| F7 | Review the branches, merge them yourself, then **Release version** | V-01 released (button only enabled after a passing run with no open flags) |
+
+## G · Memory across sessions ◆
+
+- [ ] G1 · Close the session. Open a new one and say `Forge, where are we?`. Expect: the status card, and Claude continuing from it without re-asking settled things.
+- [ ] G2 · Flags → **All**: the history of every flag, with its runs as links.
+
+---
+
+## Report back
+
+Paste into this chat (the one that built Forge):
+
+```
+Failed: <step id> — <what happened> — <what you expected>
+Felt wrong: <step id> — <comment>
+Tokens: RUN-0001 = <n>  (Overview budget card)
+```
