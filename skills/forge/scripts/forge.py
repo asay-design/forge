@@ -1,0 +1,855 @@
+#!/usr/bin/env python3
+"""Forge ledger tool: IDs, validation, runs, events, flags, status.
+
+Run from the project root (the folder that contains .forge/).
+Everything that must be exact goes through here so runs are repeatable
+and statistics don't depend on a model counting correctly.
+"""
+import argparse
+import datetime as dt
+import fnmatch
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("forge: PyYAML is required (pip install pyyaml)")
+
+SCHEMA = "0.1"
+F = ".forge"
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FORGE_HOME = os.environ.get("FORGE_HOME", os.path.expanduser("~/.forge"))
+
+MODELS = ("haiku", "sonnet", "opus", "fable")
+DEFAULT_MODEL_IDS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5",
+                     "opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+STAGES = ("strategy", "prerequisites", "implementing", "validation")
+V_STATUS = ("planning", "frozen", "implementing", "validating", "released", "abandoned")
+R_STATUS = ("draft", "reviewed", "approved", "building", "passing", "failing", "dropped")
+D_STATUS = ("open", "decided", "superseded")
+PRIORITY = ("must", "should", "could")
+CHECKS = ("test", "manual", "review")
+REVIEW_KINDS = ("question", "risk", "suggestion")
+V_KINDS = ("unit", "integration", "e2e", "lint", "review")
+ICON = {"idle": "⚪", "active": "🔵", "pass": "🟢", "warn": "🟡", "fail": "🔴"}
+
+KINDS = {  # kind -> (prefix, width, folder or None)
+    "version": ("V-", 2, "versions"),
+    "req": ("REQ-", 3, "requirements"),
+    "dec": ("DEC-", 3, "decisions"),
+    "run": ("RUN-", 4, "runs"),
+    "flag": ("FLAG-", 4, None),
+}
+
+
+# ---------------------------------------------------------------- helpers
+def die(msg, code=1):
+    print(f"forge: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def p(*parts):
+    return os.path.join(F, *parts)
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_yaml(path):
+    with open(path, encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def dump_yaml(path, data):
+    with open(path, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(data, fh, sort_keys=False, allow_unicode=True, width=100)
+
+
+def read_jsonl(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def append_jsonl(path, obj):
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def need_ledger():
+    if not os.path.isdir(F):
+        die("no .forge/ here — run `forge.py init` from the project root")
+
+
+def config():
+    return load_yaml(p("forge.yaml"))
+
+
+def entities(folder):
+    out = {}
+    for f in sorted(glob.glob(p(folder, "*.yaml"))):
+        if f.endswith(".layout.yaml"):
+            continue
+        d = load_yaml(f)
+        out[d.get("id", os.path.basename(f)[:-5])] = d
+    return out
+
+
+def requirements():
+    return entities("requirements")
+
+
+def criteria_index(reqs):
+    return {c["id"]: (rid, c) for rid, r in reqs.items() for c in r.get("acceptance") or []}
+
+
+def next_id(kind):
+    prefix, width, folder = KINDS[kind]
+    nums = []
+    if kind == "flag":
+        nums = [int(e["id"][5:]) for e in read_jsonl(p("flags.jsonl"))]
+    elif os.path.isdir(p(folder)):
+        for name in os.listdir(p(folder)):
+            m = re.match(re.escape(prefix) + r"(\d+)", name)
+            if m:
+                nums.append(int(m.group(1)))
+    return f"{prefix}{(max(nums) + 1 if nums else 1):0{width}d}"
+
+
+def git(*args, cwd="."):
+    try:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except FileNotFoundError:
+        return None
+
+
+def glob_prefix(g):
+    return re.split(r"[*?\[]", g, 1)[0]
+
+
+def globs_overlap(a, b):
+    pa, pb = glob_prefix(a), glob_prefix(b)
+    if fnmatch.fnmatch(pb, a) or fnmatch.fnmatch(pa, b):
+        return True
+    return pa.startswith(pb) or pb.startswith(pa)
+
+
+def any_overlap(xs, ys):
+    return sorted({f"{x} ↔ {y}" for x in xs or [] for y in ys or [] if globs_overlap(x, y)})
+
+
+def profile():
+    prof = {}
+    g = os.path.join(FORGE_HOME, "profile.yaml")
+    if os.path.exists(g):
+        prof.update(load_yaml(g))
+    if os.path.exists(p("profile.yaml")):
+        prof.update(load_yaml(p("profile.yaml")))
+    return prof
+
+
+# ---------------------------------------------------------------- flags
+def flag_state(run=None):
+    """Latest state of every flag, merged from its events."""
+    state = {}
+    for e in read_jsonl(p("flags.jsonl")):
+        cur = state.setdefault(e["id"], {})
+        cur.update({k: v for k, v in e.items() if k not in ("event", "ts")})
+        cur["status"] = {"opened": "open", "reopened": "open", "carried": "open"}.get(e["event"], e["event"])
+        cur.setdefault("opened_ts", e["ts"])
+    if run:
+        state = {k: v for k, v in state.items() if v.get("run") == run}
+    return state
+
+
+def open_flags(run=None, agent=None):
+    return {k: v for k, v in flag_state(run).items()
+            if v["status"] == "open" and (agent is None or v.get("agent") == agent)}
+
+
+# ---------------------------------------------------------------- check
+class Report:
+    def __init__(self):
+        self.errors, self.warnings, self.passed = [], [], []
+
+    def err(self, m): self.errors.append(m)
+    def warn(self, m): self.warnings.append(m)
+    def ok(self, m): self.passed.append(m)
+
+    def need(self, cond, m, level="err"):
+        (self.ok if cond else getattr(self, level))(m)
+        return cond
+
+
+def check_enum(rep, where, field, value, allowed):
+    if value not in allowed:
+        rep.err(f"{where}: {field} '{value}' not in {'/'.join(allowed)}")
+
+
+def check_len(rep, where, field, value, limit):
+    if value and len(str(value)) > limit:
+        rep.err(f"{where}: {field} longer than {limit} chars")
+
+
+def check_ledger(rep):
+    for f in glob.glob(p("**", "*.yaml"), recursive=True) + glob.glob(p("*.yaml")):
+        try:
+            load_yaml(f)
+        except yaml.YAMLError as e:
+            rep.err(f"{f}: invalid YAML ({e.__class__.__name__})")
+    for f in glob.glob(p("**", "*.jsonl"), recursive=True) + glob.glob(p("*.jsonl")):
+        try:
+            read_jsonl(f)
+        except json.JSONDecodeError as e:
+            rep.err(f"{f}: invalid JSON line ({e})")
+    if rep.errors:
+        return
+    cfg = config()
+    for k in ("schema", "project", "current_version", "defaults", "budget", "peer"):
+        if k not in cfg:
+            rep.err(f"forge.yaml: missing {k}")
+    versions, reqs, decs = entities("versions"), requirements(), entities("decisions")
+    if cfg.get("current_version") not in versions:
+        rep.err(f"forge.yaml: current_version {cfg.get('current_version')} has no file")
+    for vid, v in versions.items():
+        w = f"{vid}"
+        check_enum(rep, w, "status", v.get("status"), V_STATUS)
+        check_len(rep, w, "name", v.get("name"), 40)
+        check_len(rep, w, "goal", v.get("goal"), 120)
+        for r in v.get("requirements") or []:
+            if r not in reqs:
+                rep.err(f"{w}: lists {r}, which has no file")
+            elif reqs[r].get("version") != vid:
+                rep.err(f"{w}: lists {r}, but {r}.version is {reqs[r].get('version')}")
+        for d in v.get("decisions") or []:
+            if d not in decs:
+                rep.err(f"{w}: lists {d}, which has no file")
+        if v.get("status") not in ("planning", "abandoned"):
+            for r in v.get("requirements") or []:
+                if r in reqs and reqs[r].get("status") in ("draft", "reviewed"):
+                    rep.err(f"{w}: is {v['status']} but {r} is still {reqs[r]['status']}")
+    for rid, r in reqs.items():
+        w = rid
+        for k in ("title", "description", "acceptance", "priority", "status", "version"):
+            if k not in r:
+                rep.err(f"{w}: missing {k}")
+        check_len(rep, w, "title", r.get("title"), 60)
+        check_enum(rep, w, "status", r.get("status"), R_STATUS)
+        check_enum(rep, w, "priority", r.get("priority"), PRIORITY)
+        for c in r.get("acceptance") or []:
+            if not str(c.get("id", "")).startswith(rid + "."):
+                rep.err(f"{w}: criterion id {c.get('id')} should start with {rid}.")
+            check_enum(rep, w, f"{c.get('id')}.check", c.get("check"), CHECKS)
+        for i, rv in enumerate(r.get("review") or []):
+            check_enum(rep, w, f"review[{i}].kind", rv.get("kind"), REVIEW_KINDS)
+        unresolved = [rv for rv in r.get("review") or [] if not rv.get("resolution")]
+        if r.get("status") in ("approved", "building", "passing", "failing") and unresolved:
+            rep.err(f"{w}: is {r['status']} with {len(unresolved)} unresolved review note(s)")
+        for d in r.get("depends_on") or []:
+            if d not in reqs:
+                rep.err(f"{w}: depends_on {d}, which has no file")
+    for did, d in decs.items():
+        w = did
+        check_enum(rep, w, "status", d.get("status"), D_STATUS)
+        check_enum(rep, w, "stage", d.get("stage"), STAGES)
+        check_len(rep, w, "title", d.get("title"), 60)
+        keys = [o.get("key") for o in d.get("options") or []]
+        if d.get("status") == "decided":
+            if d.get("chosen") not in keys:
+                rep.err(f"{w}: decided, but chosen '{d.get('chosen')}' is not an option key")
+            if not d.get("rationale"):
+                rep.err(f"{w}: decided without the user's rationale")
+        if d.get("recommendation") and not cfg.get("peer", {}).get("recommend"):
+            rep.warn(f"{w}: has a recommendation but peer.recommend is false")
+    if not rep.errors:
+        rep.ok(f"ledger: {len(versions)} versions · {len(reqs)} requirements · {len(decs)} decisions")
+
+
+def check_pipeline(rep, pid):
+    path = p("pipelines", pid + ".yaml")
+    if not os.path.exists(path):
+        rep.err(f"{pid}: no file at {path}")
+        return None
+    pipe = load_yaml(path)
+    reqs, versions = requirements(), entities("versions")
+    crit = criteria_index(reqs)
+    v = versions.get(pipe.get("version"))
+    if not v:
+        rep.err(f"{pid}: version {pipe.get('version')} has no file")
+        return pipe
+    agents = {a["id"]: a for a in pipe.get("agents") or []}
+    vals = {x["id"]: x for x in pipe.get("validators") or []}
+    for a in agents.values():
+        check_enum(rep, a["id"], "model", a.get("model"), MODELS)
+        check_enum(rep, a["id"], "effort", a.get("effort"), EFFORTS)
+        check_enum(rep, a["id"], "role", a.get("role", "build"), ("build", "tests"))
+        check_enum(rep, a["id"], "isolation", a.get("isolation", "worktree"), ("worktree", "shared"))
+        check_len(rep, a["id"], "name", a.get("name"), 30)
+    for x in vals.values():
+        check_enum(rep, x["id"], "model", x.get("model"), MODELS)
+        check_enum(rep, x["id"], "effort", x.get("effort"), EFFORTS)
+        check_enum(rep, x["id"], "kind", x.get("kind"), V_KINDS)
+        if x.get("kind") != "review" and not x.get("command"):
+            rep.err(f"{x['id']}: kind {x.get('kind')} needs a command")
+        for c in x.get("checks") or []:
+            if c not in crit:
+                rep.err(f"{x['id']}: checks {c}, which is not a criterion")
+        feeds = x.get("feeds") or []
+        for a in feeds:
+            if a not in agents:
+                rep.err(f"{x['id']}: feeds {a}, which is not an agent")
+        if len(feeds) != 1:
+            rep.err(f"{x['id']}: must feed exactly one agent in v0.1 (feeds {len(feeds)})")
+
+    active = [r for r in v.get("requirements") or [] if reqs.get(r, {}).get("status") != "dropped"]
+    built = {r for a in agents.values() if a.get("role", "build") == "build" for r in a.get("requirements") or []}
+    missing = [r for r in active if r not in built]
+    rep.need(not missing, "every requirement of the version is assigned to a builder"
+             + (f" (missing {', '.join(missing)})" if missing else ""))
+    covered = {c for x in vals.values() for c in x.get("checks") or []}
+    test_crit = [c["id"] for r in active for c in reqs[r].get("acceptance") or [] if c.get("check") == "test"]
+    uncovered = [c for c in test_crit if c not in covered]
+    rep.need(not uncovered, "every test criterion is covered by a validator"
+             + (f" (missing {', '.join(uncovered)})" if uncovered else ""))
+
+    ids = list(agents)
+    clash = False
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            A, B = agents[a], agents[b]
+            ov = any_overlap(A.get("owns"), B.get("owns"))
+            if not ov:
+                continue
+            clash = True
+            if "shared" in (A.get("isolation", "worktree"), B.get("isolation", "worktree")):
+                rep.err(f"{a} and {b} own overlapping files in a shared checkout: {'; '.join(ov)}")
+            else:
+                rep.warn(f"{a} and {b} own overlapping files (worktrees will need a merge): {'; '.join(ov)}")
+    if not clash:
+        rep.ok("no two agents own the same files")
+
+    tests_globs = [g for x in vals.values() for g in x.get("tests") or []]
+    leaks = [f"{a['id']}: {o}" for a in agents.values() if a.get("role", "build") == "build"
+             for o in any_overlap(a.get("owns"), tests_globs)]
+    rep.need(not leaks, "builders can't edit the tests that judge them"
+             + (f" ({'; '.join(leaks)})" if leaks else ""))
+    if not tests_globs:
+        rep.warn("no validator lists `tests` globs, so test protection can't be checked")
+
+    fed = {a for x in vals.values() for a in x.get("feeds") or []}
+    lonely = [a for a, ag in agents.items() if a not in fed and ag.get("role", "build") == "build"]
+    rep.need(not lonely, "every builder is fed by a validator"
+             + (f" (none for {', '.join(lonely)})" if lonely else ""), level="warn")
+    return pipe
+
+
+def print_report(rep, title):
+    print(f"{title}: {ICON['pass']} {len(rep.passed)} passed · {ICON['warn']} {len(rep.warnings)} "
+          f"warning(s) · {ICON['fail']} {len(rep.errors)} error(s)")
+    for m in rep.errors:
+        print(f"  {ICON['fail']} {m}")
+    for m in rep.warnings:
+        print(f"  {ICON['warn']} {m}")
+    for m in rep.passed:
+        print(f"  {ICON['pass']} {m}")
+
+
+def cmd_check(a):
+    need_ledger()
+    rep = Report()
+    check_ledger(rep)
+    if a.pipeline and not rep.errors:
+        check_pipeline(rep, a.pipeline)
+    print_report(rep, f"check {a.pipeline or 'ledger'}")
+    sys.exit(1 if rep.errors else 0)
+
+
+# ---------------------------------------------------------------- init / ids
+def cmd_init(a):
+    if os.path.exists(p("forge.yaml")):
+        die(".forge/forge.yaml already exists")
+    for d in ("versions", "requirements", "decisions", "pipelines", "runs"):
+        os.makedirs(p(d), exist_ok=True)
+    dump_yaml(p("forge.yaml"), {
+        "schema": SCHEMA, "project": a.name or os.path.basename(os.getcwd()),
+        "current_version": "V-01",
+        "defaults": {"agent": {"model": "sonnet", "effort": "medium"},
+                     "validator": {"model": "haiku", "effort": "low"},
+                     "orchestrator": {"model": "sonnet", "effort": "low"}},
+        "budget": {"max_loops": 3, "max_tokens": 400000},
+        "peer": {"recommend": False},
+        "models": DEFAULT_MODEL_IDS,
+    })
+    today = dt.date.today().isoformat()
+    dump_yaml(p("versions", "V-01.yaml"), {
+        "id": "V-01", "name": "", "goal": "", "status": "planning", "requirements": [],
+        "decisions": [], "pipeline": None, "out_of_scope": [],
+        "dates": {"created": today, "frozen": None, "released": None}})
+    open(p("flags.jsonl"), "a").close()
+    print(f"created {F}/ with forge.yaml and V-01 (planning)")
+
+
+def cmd_next_id(a):
+    need_ledger()
+    print(next_id(a.kind))
+
+
+# ---------------------------------------------------------------- status
+def stage_of(v, decs):
+    s = v.get("status")
+    if s == "planning":
+        open_strat = [d for d in decs.values() if d.get("stage") == "strategy" and d.get("status") == "open"]
+        if not profile() or not v.get("goal") or open_strat:
+            return 0, "strategy"
+        return 1, "prerequisites"
+    if s == "frozen":
+        return 2, "pipeline"
+    if s in ("implementing", "validating"):
+        return 3, "run"
+    return None, s
+
+
+def latest_run():
+    runs = sorted(glob.glob(p("runs", "RUN-*")))
+    return os.path.basename(runs[-1]) if runs else None
+
+
+def human_dur(s):
+    s = int(s or 0)
+    return f"{s // 60}m{s % 60:02d}s"
+
+
+def human_tok(t):
+    return "–" if t is None else (f"{t / 1000:.0f}k" if t >= 1000 else str(t))
+
+
+def cmd_status(a):
+    need_ledger()
+    cfg = config()
+    versions, reqs, decs = entities("versions"), requirements(), entities("decisions")
+    vid = cfg.get("current_version")
+    v = versions.get(vid, {})
+    n, stage = stage_of(v, decs)
+    vreqs = [reqs[r] for r in v.get("requirements") or [] if r in reqs]
+    count = {"pass": 0, "fail": 0, "active": 0, "idle": 0}
+    for r in vreqs:
+        st = r.get("status")
+        count["pass" if st == "passing" else "fail" if st == "failing"
+              else "active" if st in ("building", "approved") else "idle"] += 1
+    open_decs = [d for d, x in decs.items() if x.get("status") == "open"]
+    unresolved = [rid for rid, r in reqs.items() if r.get("version") == vid
+                  and any(not rv.get("resolution") for rv in r.get("review") or [])]
+    flags = open_flags()
+    run = latest_run()
+
+    nxt = "nothing waiting on you"
+    if n == 0 and not profile():
+        nxt = "answer the profile interview"
+    elif open_decs:
+        nxt = f"choose an option for {', '.join(open_decs)}"
+    elif unresolved:
+        nxt = f"resolve review notes on {', '.join(unresolved)}"
+    elif n == 1:
+        nxt = "write, review and approve requirements, then freeze " + vid
+    elif n == 2:
+        nxt = "design the pipeline and run pre-flight checks"
+    elif flags:
+        nxt = f"decide what to do with {len(flags)} open flag(s)"
+
+    print(f"**FORGE** · {cfg.get('project')} · {vid} {v.get('name') or '(unnamed)'} ({v.get('status')})")
+    print("```")
+    print(f"Stage  {n if n is not None else '-'} · {stage}")
+    print(f"REQ    {ICON['pass']} {count['pass']}  {ICON['fail']} {count['fail']}  "
+          f"{ICON['active']} {count['active']}  {ICON['idle']} {count['idle']}   (of {len(vreqs)})")
+    print(f"DEC    {sum(1 for x in decs.values() if x.get('status') == 'decided')} decided · {len(open_decs)} open")
+    fl = ", ".join(f"{k} {x.get('criterion')}" for k, x in list(flags.items())[:3])
+    print(f"FLAGS  {ICON['fail'] if flags else ICON['pass']} {len(flags)} open" + (f"  ({fl})" if fl else ""))
+    if run:
+        ry = p("runs", run, "run.yaml")
+        if os.path.exists(ry):
+            r = load_yaml(ry)
+            res = r.get("result")
+            icon = ICON["pass"] if res == "pass" else ICON["active"] if res == "running" else ICON["fail"]
+            tok = (r.get("tokens") or {}).get("total")
+            print(f"RUN    {run} {icon} {res} · {human_dur(r.get('duration_s'))} · {human_tok(tok)} tok")
+    print("```")
+    print(f"**Next:** {nxt}")
+
+
+# ---------------------------------------------------------------- runs
+def run_dir(run):
+    d = p("runs", run)
+    if not os.path.isdir(d):
+        die(f"no run {run}")
+    return d
+
+
+def events(run):
+    return read_jsonl(os.path.join(run_dir(run), "events.jsonl"))
+
+
+def emit(run, kind, **kw):
+    e = {"ts": now(), "kind": kind, **{k: v for k, v in kw.items() if v is not None}}
+    append_jsonl(os.path.join(run_dir(run), "events.jsonl"), e)
+    return e
+
+
+def snapshot(run):
+    return load_yaml(os.path.join(run_dir(run), "pipeline.snapshot.yaml"))
+
+
+def block(pipe, bid):
+    for b in (pipe.get("agents") or []) + (pipe.get("validators") or []):
+        if b["id"] == bid:
+            return b
+    die(f"{bid} is not in this pipeline")
+
+
+def max_loops(pipe, agent):
+    return agent.get("max_loops") or (pipe.get("budget") or {}).get("max_loops") \
+        or config().get("budget", {}).get("max_loops", 3)
+
+
+def worktree_of(run, agent_id):
+    meta = load_yaml(os.path.join(run_dir(run), "run.yaml"))
+    return os.path.abspath((meta.get("worktrees") or {}).get(agent_id, "."))
+
+
+def cmd_run_start(a):
+    need_ledger()
+    rep = Report()
+    check_ledger(rep)
+    if not rep.errors:
+        check_pipeline(rep, a.pipeline)
+    if rep.errors:
+        print_report(rep, f"check {a.pipeline}")
+        die("pre-flight failed; fix the errors before starting a run")
+    src = p("pipelines", a.pipeline + ".yaml")
+    pipe = load_yaml(src)
+    run = next_id("run")
+    d = p("runs", run)
+    os.makedirs(os.path.join(d, "logs"))
+    os.makedirs(os.path.join(d, "prompts"))
+    os.makedirs(os.path.join(d, "results"))
+    shutil.copy(src, os.path.join(d, "pipeline.snapshot.yaml"))
+    with open(src, "rb") as fh:
+        h = "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    base = git("rev-parse", "HEAD")
+    worktrees = {}
+    for ag in pipe.get("agents") or []:
+        if ag.get("isolation", "worktree") == "shared" or not base or a.no_worktrees:
+            worktrees[ag["id"]] = "."
+            continue
+        path = os.path.join(".forge-worktrees", run, ag["id"])
+        branch = f"forge/{run}/{ag['id']}"
+        if git("worktree", "add", "-b", branch, path, "HEAD") is None:
+            die(f"could not create worktree {path}")
+        worktrees[ag["id"]] = path
+    used = {b.get("model") for b in (pipe.get("agents") or []) + (pipe.get("validators") or [])}
+    ids = {**DEFAULT_MODEL_IDS, **(config().get("models") or {})}
+    dump_yaml(os.path.join(d, "run.yaml"), {
+        "id": run, "version": pipe.get("version"), "pipeline": a.pipeline, "pipeline_hash": h,
+        "commits": {"base": base, "end": None}, "models": {m: ids.get(m) for m in sorted(used)},
+        "started": now(), "ended": None, "result": "running", "worktrees": worktrees})
+    vf = p("versions", pipe["version"] + ".yaml")
+    _set_field(vf, "status", "implementing")
+    for ag in pipe.get("agents") or []:
+        for r in ag.get("requirements") or []:
+            _set_field(p("requirements", r + ".yaml"), "status", "building")
+    emit(run, "run_started", pipeline=a.pipeline)
+    if not os.path.exists(".gitignore") or ".forge-worktrees" not in open(".gitignore").read():
+        print("note: add `.forge-worktrees/` to .gitignore")
+    print(run)
+
+
+def _set_field(path, field, value):
+    """Change one top-level scalar without reformatting the rest of the file."""
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    new, n = re.subn(rf"(?m)^{field}:.*$", f"{field}: {value}", text, count=1)
+    if n == 0:
+        new = text.rstrip("\n") + f"\n{field}: {value}\n"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(new)
+
+
+def render(template, values):
+    with open(os.path.join(SKILL_DIR, "assets", template), encoding="utf-8") as fh:
+        text = fh.read()
+    for k, v in values.items():
+        text = text.replace("{{" + k + "}}", str(v))
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    left = re.findall(r"\{\{(\w+)\}\}", text)
+    if left:
+        die(f"template {template}: unfilled {', '.join(left)}")
+    return text
+
+
+def fmt_req(r, only=None):
+    lines = [f"### {r['id']} · {r['title']} ({r.get('priority')})", "", r.get("description", "").strip(), "",
+             "Acceptance criteria:"]
+    for c in r.get("acceptance") or []:
+        if only is None or c["id"] in only:
+            lines.append(f"- **{c['id']}** {c['text']} _(checked by {c['check']})_")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_prompt(a):
+    need_ledger()
+    pipe = snapshot(a.run)
+    b = block(pipe, a.block)
+    ev = events(a.run)
+    reqs = requirements()
+    d = run_dir(a.run)
+    if b["id"].startswith("AG-"):
+        loop = 1 + sum(1 for e in ev if e["kind"] == "agent_started" and e.get("agent") == b["id"])
+        ml = max_loops(pipe, b)
+        if loop > ml:
+            die(f"{b['id']} already used {ml}/{ml} loops")
+        role = b.get("role", "build")
+        flags = open_flags(a.run, b["id"])
+        flag_txt = ""
+        if flags:
+            flag_txt = "\n## Fix these first (from the previous loop)\n\n" + "\n".join(
+                f"- **{k}** {x.get('criterion')}: {x.get('summary')} — log: `{x.get('log')}`"
+                for k, x in flags.items()) + "\n\nThe work from earlier loops is already in your worktree; " \
+                "read `git log` and the diff before changing anything.\n"
+        tests_note = ""
+        if role == "build":
+            tg = [g for x in pipe.get("validators") or [] if b["id"] in (x.get("feeds") or [])
+                  for g in x.get("tests") or []]
+            if tg:
+                tests_note = f"\n- Tests ({', '.join(f'`{g}`' for g in tg)}) judge your work. Don't edit them; " \
+                             "if you think a test is wrong, say so in `questions`."
+        text = render("agent-prompt.md", {
+            "agent_id": b["id"], "agent_name": b.get("name", ""),
+            "role_label": "test-writing" if role == "tests" else "builder",
+            "run_id": a.run, "loop": loop, "max_loops": ml,
+            "worktree": worktree_of(a.run, b["id"]),
+            "owns": ", ".join(f"`{g}`" for g in b.get("owns") or ["(anything)"]),
+            "tests_note": tests_note,
+            "requirements": "\n".join(fmt_req(reqs[r]) for r in b.get("requirements") or [] if r in reqs),
+            "directives": ("\n## The user's directives\n\n" + "\n".join(f"- {x}" for x in b["directives"]) + "\n")
+            if b.get("directives") else "",
+            "flags": flag_txt,
+        })
+        out = os.path.join(d, "prompts", f"{b['id']}-loop{loop}.md")
+        emit(a.run, "agent_started", agent=b["id"], loop=loop)
+    else:
+        n = 1 + sum(1 for e in ev if e["kind"] == "validator_started" and e.get("validator") == b["id"])
+        agent = (b.get("feeds") or ["."])[0]
+        crit = criteria_index(reqs)
+        lines = [f"- **{c}** {crit[c][1]['text']}" for c in b.get("checks") or [] if c in crit]
+        log_rel = f"runs/{a.run}/logs/{b['id']}-{n}.txt"
+        how = (f"Run this command in the worktree:\n\n```bash\n{b['command']}\n```"
+               if b.get("command") else
+               "Read the diff of the worktree's branch against its base commit and judge each criterion.")
+        text = render("validator-prompt.md", {
+            "validator_id": b["id"], "validator_name": b.get("name", ""),
+            "kind": ("an " if b.get("kind") in ("e2e", "integration") else "a ") + str(b.get("kind")),
+            "run_id": a.run, "worktree": worktree_of(a.run, agent),
+            "log_path": os.path.abspath(p(log_rel)), "log_rel": log_rel,
+            "criteria": "\n".join(lines), "how": how})
+        out = os.path.join(d, "prompts", f"{b['id']}-{n}.md")
+        emit(a.run, "validator_started", validator=b["id"])
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(f"{out}  model={b.get('model')} effort={b.get('effort')}")
+
+
+def parse_kv(pairs):
+    out = {}
+    for kv in pairs:
+        k, _, v = kv.partition("=")
+        if v.isdigit():
+            v = int(v)
+        elif v.startswith("["):
+            v = json.loads(v)
+        out[k] = v
+    return out
+
+
+def cmd_event(a):
+    need_ledger()
+    print(json.dumps(emit(a.run, a.kind, **parse_kv(a.fields)), ensure_ascii=False))
+
+
+def tokens_used(ev):
+    return sum(e.get("tokens") or 0 for e in ev if e["kind"] == "agent_finished")
+
+
+def cmd_validator_result(a):
+    need_ledger()
+    pipe = snapshot(a.run)
+    x = block(pipe, a.validator)
+    with open(a.file, encoding="utf-8") as fh:
+        res = json.load(fh)
+    failed = [f for f in res.get("failed") or [] if f.get("severity", "error") == "error"]
+    warned = [f for f in res.get("failed") or [] if f.get("severity") == "warning"]
+    passed = list(res.get("passed") or [])
+    agent = (x.get("feeds") or [None])[0]
+    ev = events(a.run)
+    loop = sum(1 for e in ev if e["kind"] == "agent_started" and e.get("agent") == agent)
+    emit(a.run, "validator_result", validator=x["id"], passed=passed,
+         failed=[f["criterion"] for f in failed], warned=[f["criterion"] for f in warned], log=res.get("log"))
+    # An open flag on the same criterion is the same problem, even if an earlier run raised it:
+    # carry it into this run instead of opening a duplicate, so its history stays in one place.
+    checked = set(x.get("checks") or [])
+    current = {v.get("criterion"): k for k, v in open_flags().items() if v.get("criterion") in checked}
+    for crit_id, fid in current.items():
+        st = flag_state()[fid]
+        if st.get("run") != a.run and crit_id in {f["criterion"] for f in failed + warned}:
+            append_jsonl(p("flags.jsonl"), {"id": fid, "event": "carried", "run": a.run, "loop": loop,
+                                            "validator": x["id"], "agent": agent, "ts": now()})
+            emit(a.run, "flag_carried", flag=fid)
+    for f in failed + warned:
+        if f["criterion"] in current:
+            continue
+        fid = next_id("flag")
+        append_jsonl(p("flags.jsonl"), {
+            "id": fid, "event": "opened", "run": a.run, "loop": loop, "validator": x["id"], "agent": agent,
+            "criterion": f["criterion"], "severity": f.get("severity", "error"),
+            "summary": f.get("summary", "")[:100], "log": res.get("log"), "ts": now()})
+        emit(a.run, "flag_opened", flag=fid)
+    for crit_id, fid in current.items():
+        if crit_id in passed:
+            append_jsonl(p("flags.jsonl"), {"id": fid, "event": "resolved", "run": a.run, "loop": loop, "ts": now()})
+            emit(a.run, "flag_resolved", flag=fid)
+
+    remaining = {k: v for k, v in open_flags(a.run, agent).items() if v.get("severity") == "error"}
+    ml = max_loops(pipe, block(pipe, agent))
+    max_tok = (pipe.get("budget") or {}).get("max_tokens") or config().get("budget", {}).get("max_tokens")
+    used = tokens_used(events(a.run))
+    if not remaining:
+        verdict = "DONE"
+    elif max_tok and used >= max_tok:
+        verdict = "BUDGET"
+        emit(a.run, "budget_hit", limit="tokens", agent=agent)
+    elif loop >= ml:
+        verdict = "BUDGET"
+        emit(a.run, "budget_hit", limit="loops", agent=agent)
+    else:
+        verdict = "LOOP"
+        emit(a.run, "loop", agent=agent, loop=loop + 1, reason=sorted(remaining))
+    print(f"{agent}: {verdict} · loop {loop}/{ml} · passed {len(passed)} · failed {len(failed)}"
+          + (f" · warnings {len(warned)}" if warned else "")
+          + (f" · open {', '.join(sorted(remaining))}" if remaining else ""))
+
+
+def cmd_run_finish(a):
+    need_ledger()
+    d = run_dir(a.run)
+    pipe = snapshot(a.run)
+    meta = load_yaml(os.path.join(d, "run.yaml"))
+    ev = events(a.run)
+    reqs = requirements()
+    last_result = {}
+    agents = []
+    for ag in pipe.get("agents") or []:
+        loops = sum(1 for e in ev if e["kind"] == "agent_started" and e.get("agent") == ag["id"])
+        tok = [e.get("tokens") for e in ev if e["kind"] == "agent_finished" and e.get("agent") == ag["id"]]
+        still = {k: v for k, v in open_flags(a.run, ag["id"]).items() if v.get("severity") == "error"}
+        res = "fail" if still else ("pass" if loops else "skipped")
+        agents.append({"id": ag["id"], "loops": loops,
+                       "tokens": sum(t for t in tok if t) if any(tok) else None, "result": res})
+    vals = []
+    for x in pipe.get("validators") or []:
+        rs = [e for e in ev if e["kind"] == "validator_result" and e.get("validator") == x["id"]]
+        vals.append({"id": x["id"], "executions": len(rs),
+                     "passed": sum(len(e.get("passed") or []) for e in rs),
+                     "failed": sum(len(e.get("failed") or []) for e in rs)})
+        for e in rs:
+            for c in e.get("passed") or []:
+                last_result[c] = True
+            for c in e.get("failed") or []:
+                last_result[c] = False
+    fs = flag_state(a.run)
+    opened = sorted(fs)
+    resolved = sorted(k for k, v in fs.items() if v["status"] == "resolved")
+    still_open = sorted(k for k, v in fs.items() if v["status"] == "open")
+    if any(e["kind"] == "budget_hit" for e in ev) and any(x["result"] == "fail" for x in agents):
+        result = "budget"
+    elif any(x["result"] == "fail" for x in agents):
+        result = "fail"
+    else:
+        result = "pass"
+    start = dt.datetime.strptime(meta["started"], "%Y-%m-%dT%H:%M:%SZ")
+    ended = now()
+    dur = int((dt.datetime.strptime(ended, "%Y-%m-%dT%H:%M:%SZ") - start).total_seconds())
+    by_model = {}
+    for ag, spec in zip(agents, pipe.get("agents") or []):
+        if ag["tokens"]:
+            by_model[spec["model"]] = by_model.get(spec["model"], 0) + ag["tokens"]
+    total = sum(by_model.values()) if by_model else None
+    meta.update({"ended": ended, "duration_s": dur, "result": result, "agents": agents, "validators": vals,
+                 "flags": {"opened": opened, "resolved": resolved, "still_open": still_open},
+                 "tokens": {"total": total, "by_model": by_model or None}})
+    meta["commits"]["end"] = {ag["id"]: git("rev-parse", "HEAD", cwd=meta["worktrees"][ag["id"]])
+                              for ag in pipe.get("agents") or []}
+    dump_yaml(os.path.join(d, "run.yaml"), meta)
+    emit(a.run, "run_finished", result=result)
+    for ag in pipe.get("agents") or []:
+        for rid in ag.get("requirements") or []:
+            r = reqs.get(rid)
+            if not r:
+                continue
+            tc = [c["id"] for c in r.get("acceptance") or [] if c.get("check") == "test"]
+            ok = all(last_result.get(c) for c in tc) if tc else None
+            if ok is not None:
+                _set_field(p("requirements", rid + ".yaml"), "status", "passing" if ok else "failing")
+    if result == "pass":
+        _set_field(p("versions", pipe["version"] + ".yaml"), "status", "validating")
+
+    icon = ICON["pass"] if result == "pass" else ICON["fail"]
+    print(f"**{a.run}** · {icon} {result} · {human_dur(dur)} · {human_tok(total)} tokens\n")
+    print("| Block | Loops | Result |\n|---|---|---|")
+    for ag in agents:
+        ml = max_loops(pipe, block(pipe, ag["id"]))
+        n_open = len([k for k in still_open if fs[k].get("agent") == ag["id"]])
+        r = f"{ICON['fail']} {n_open} flag(s) open" if ag["result"] == "fail" else \
+            ICON["pass"] if ag["result"] == "pass" else ICON["idle"] + " not run"
+        print(f"| {ag['id']} | {ag['loops']}/{ml} | {r} |")
+    if still_open:
+        print("\n| Open flag | Criterion | Why |\n|---|---|---|")
+        for k in still_open:
+            print(f"| {k} | {fs[k].get('criterion')} | {fs[k].get('summary')} |")
+    branches = [f"forge/{a.run}/{ag['id']}" for ag in pipe.get("agents") or []
+                if meta["worktrees"].get(ag["id"]) not in (".", None)]
+    if branches:
+        print("\nBranches: " + ", ".join(f"`{b}`" for b in branches))
+
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(prog="forge.py", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("init"); s.add_argument("--name"); s.set_defaults(fn=cmd_init)
+    s = sub.add_parser("status"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("next-id"); s.add_argument("kind", choices=list(KINDS)); s.set_defaults(fn=cmd_next_id)
+    s = sub.add_parser("check"); s.add_argument("pipeline", nargs="?"); s.set_defaults(fn=cmd_check)
+    r = sub.add_parser("run").add_subparsers(dest="sub", required=True)
+    s = r.add_parser("start"); s.add_argument("pipeline"); s.add_argument("--no-worktrees", action="store_true")
+    s.set_defaults(fn=cmd_run_start)
+    s = r.add_parser("finish"); s.add_argument("run"); s.set_defaults(fn=cmd_run_finish)
+    s = sub.add_parser("prompt"); s.add_argument("run"); s.add_argument("block"); s.set_defaults(fn=cmd_prompt)
+    s = sub.add_parser("event"); s.add_argument("run"); s.add_argument("kind"); s.add_argument("fields", nargs="*")
+    s.set_defaults(fn=cmd_event)
+    s = sub.add_parser("validator-result"); s.add_argument("run"); s.add_argument("validator")
+    s.add_argument("file"); s.set_defaults(fn=cmd_validator_result)
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

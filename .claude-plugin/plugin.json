@@ -1,0 +1,5 @@
+{
+  "name": "forge",
+  "version": "0.1.0",
+  "description": "User-in-the-loop development: strategy, requirements, agent pipelines and validation loops tracked in a .forge/ ledger."
+}

@@ -3,6 +3,7 @@ version: V-01
 agents:
   - id: AG-1
     name: Search & errors
+    role: build
     model: sonnet
     effort: medium
     requirements: [REQ-001, REQ-002]
@@ -12,6 +13,7 @@ agents:
       - "Comment every fetch call explaining what it does"
   - id: AG-2
     name: Persistence
+    role: build
     model: haiku
     effort: low
     requirements: [REQ-003]
@@ -25,6 +27,7 @@ validators:
     effort: low
     checks: [REQ-001.a, REQ-001.b, REQ-002.a, REQ-002.b, REQ-002.c]
     command: "npx playwright test tests/search tests/errors"
+    tests: ["tests/search/**", "tests/errors/**"]
     feeds: [AG-1]
   - id: VAL-2
     name: Persistence test
@@ -33,6 +36,7 @@ validators:
     effort: low
     checks: [REQ-003.a]
     command: "npx playwright test tests/storage"
+    tests: ["tests/storage/**"]
     feeds: [AG-2]
 budget: { max_loops: 3 }
 on_budget_exhausted: stop_and_report

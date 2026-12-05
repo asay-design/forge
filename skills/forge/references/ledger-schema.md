@@ -40,6 +40,8 @@ Skills, agents, hooks and the board only **read and write these files**; none of
 │       ├── run.yaml            # summary, written when the run ends
 │       ├── pipeline.snapshot.yaml
 │       ├── events.jsonl        # live progress, appended by hooks + orchestrator
+│       ├── prompts/            # the exact prompt each block received, per loop
+│       ├── results/            # validator JSON results
 │       └── logs/               # raw test output, referenced by flags
 └── flags.jsonl                 # append-only flag events (see Q3)
 ```
@@ -100,6 +102,7 @@ Runs record the resolved model ID (e.g. `claude-sonnet-5-5`) for reproducibility
 | `budget.max_loops` | int | ✔ | Per agent, per run |
 | `budget.max_tokens` | int | — | Per run; run stops and reports when hit |
 | `peer.recommend` | bool | ✔ | May Claude state a preferred option? (see Q1) |
+| `models` | alias → model ID | — | Recorded in each run; defaults to the current Claude 5 IDs |
 
 ### 5.2 `profile.yaml` — experience profile (output of the interview)
 
@@ -176,6 +179,7 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 |---|---|---|---|
 | `id` | `AG-N` | ✔ | |
 | `name` | string ≤ 30 | ✔ | |
+| `role` | enum | — | `build` (default) · `tests` (writes the tests validators run) |
 | `model`, `effort` | alias, enum | ✔ | Defaults from `forge.yaml` |
 | `requirements` | REQ IDs | ✔ | What this agent builds |
 | `owns` | path globs | — | Files it may change; others are read-only to it |
@@ -193,7 +197,8 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 | `model`, `effort` | alias, enum | ✔ | Usually `haiku` / `low` |
 | `checks` | criterion IDs | ✔ | e.g. `REQ-001.a` |
 | `command` | string | if not `review` | What actually runs |
-| `feeds` | AG IDs | ✔ | Agents that receive its flags |
+| `tests` | path globs | — | Test files it relies on; builders may not own them |
+| `feeds` | AG IDs | ✔ | Agents that receive its flags (exactly one in v0.1) |
 
 **Pipeline-level**
 
@@ -212,6 +217,8 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 | Two agents' `owns` / `touches` overlap while both use `shared` isolation | 🔴 error |
 | Overlap with `worktree` isolation (will need a merge) | 🟡 warning |
 | An agent with no validator feeding it | 🟡 warning |
+| A builder owns files listed in a validator's `tests` | 🔴 error |
+| A validator feeds more than one agent (not supported in v0.1) | 🔴 error |
 
 ### 5.7 Run — `runs/RUN-NNNN/`
 
@@ -221,7 +228,8 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 |---|---|
 | `id`, `version`, `pipeline` | |
 | `pipeline_hash` | Hash of `pipeline.snapshot.yaml` |
-| `commits` | `{base, end}` |
+| `commits` | `{base, end}`; `end` is per agent branch |
+| `worktrees` | Agent → worktree path (`.forge-worktrees/RUN/AG-N`, branch `forge/RUN/AG-N`) |
 | `models` | Alias → resolved model ID actually used |
 | `started`, `ended`, `duration_s` | |
 | `result` | `pass` · `fail` · `budget` · `aborted` |
@@ -240,8 +248,8 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 |---|---|
 | `run_started` / `run_finished` | `result` |
 | `agent_started` / `agent_finished` | `agent`, `loop`, `tokens` |
-| `validator_started` / `validator_result` | `validator`, `passed[]`, `failed[]`, `log` |
-| `flag_opened` / `flag_resolved` | `flag` |
+| `validator_started` / `validator_result` | `validator`, `passed[]`, `failed[]`, `warned[]`, `log` |
+| `flag_opened` / `flag_resolved` / `flag_carried` | `flag` |
 | `loop` | `agent`, `loop`, `reason` (which flags it is fixing) |
 | `warning` | `message` |
 | `budget_hit` | `limit` (`loops` · `tokens`), `agent?` |
@@ -253,7 +261,7 @@ A flag is a problem raised by a validator and handed back to an agent.
 | Field | Notes |
 |---|---|
 | `id` | `FLAG-NNNN` |
-| `event` | `opened` · `resolved` · `wontfix` · `reopened` |
+| `event` | `opened` · `resolved` · `wontfix` · `reopened` · `carried` (still failing in a later run: same flag, new `run`) |
 | `run`, `loop` | Where it happened |
 | `validator`, `agent` | Who raised it / who must fix it |
 | `criterion` | e.g. `REQ-002.b` |
@@ -286,3 +294,14 @@ The current state of a flag = its latest event. "What failed last week?" = filte
 | **Q4** | Token counts per agent | **Best effort**: `null` when unavailable; to verify in the hooks step |
 | **Q5** | Missing validator coverage for a `check: test` criterion | **Hard error**: the pipeline can't start |
 | **Q6** | Requirement changes version | **Moves and keeps its ID** |
+
+## 8. Additions from the skill draft (2026-12-05)
+
+| Change | Why |
+|---|---|
+| Agent `role: build \| tests` and validator `tests` globs | Tests are written and reviewed before builders run; builders can't edit them |
+| `forge.yaml → models` | Runs record the real model ID behind each alias |
+| Run `worktrees`, per-agent `commits.end`, `prompts/`, `results/` | Each agent works on its own branch; every prompt that ran is kept for replay |
+| Flag event `carried` | A criterion still failing in a later run keeps its flag ID, so its history stays in one place |
+| Validators feed exactly one agent | Integration validators across several agents need a merge step; deferred |
+
