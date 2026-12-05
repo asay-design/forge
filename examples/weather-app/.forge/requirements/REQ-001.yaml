@@ -16,3 +16,4 @@ review:
     note: "Should ambiguous names (e.g. 'Paris' FR vs US) show a picker or pick the largest?"
     resolution: "Pick the largest for V-01; picker goes to V-02."
 decisions: [DEC-001]
+group: Search

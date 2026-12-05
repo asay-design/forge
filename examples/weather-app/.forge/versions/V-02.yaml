@@ -2,7 +2,7 @@ id: V-02
 name: Forecasts
 goal: Show a 5-day forecast for the searched city, readable on a phone
 status: planning
-requirements: [REQ-004, REQ-005]
+requirements: [REQ-004, REQ-005, REQ-006]
 decisions: [DEC-003]
 pipeline: null
 out_of_scope:

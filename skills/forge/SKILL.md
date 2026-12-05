@@ -49,6 +49,7 @@ These rules are the point of Forge. Each one exists because the user wants to st
 | `event RUN KIND [k=v …]` | Append an event |
 | `validator-result RUN VAL-N FILE` | Record a validator's JSON result; opens and resolves flags |
 | `run finish RUN` | Compute `run.yaml` and update requirement statuses |
+| `hazards [V-NN] [--json]` | File overlaps and dependency problems between a version's requirements (see stage 1) |
 | `discuss [ID] [--as user\|claude] [--text T\|-] [--settle]` | No ID: list threads waiting for Claude. ID only: print the thread. With `--text`: append a message |
 | `board [--port N]` | Open the visual board at `http://127.0.0.1:7777` (see below) |
 
@@ -59,6 +60,7 @@ Requirements, decisions and versions are YAML you write directly with the Write 
 The user can debate any requirement or decision — from the board or in chat. Each thread is `.forge/discussions/<ID>.jsonl`, so the reasoning stays next to what it changed.
 
 - **Answering.** `forge.py discuss ID` to read the thread, then the entity's YAML (and code if it helps). Reply as a peer: trade-offs, 2–4 options with pros and cons, at most one question back, under 180 words. Record it with `forge.py discuss ID --text - --model <alias> --tokens <n>` (text on stdin; tokens when you know them, they count toward the version budget).
+- **"Forge: analyze hazards V-NN"** (pasted from the board) → follow *1.3b Hazards* in `references/stage-1-requirements.md`.
 - **"Forge: answer discussions"** (pasted from the board) means: answer every thread `forge.py discuss` lists as waiting.
 - **Debate in chat counts too.** When the user argues about a REQ or DEC in the conversation, append both sides to its thread (`--as user` for theirs) so the history isn't lost.
 - **Conclusions.** A `settled` message is the user's conclusion. Propose the concrete edits it implies (criteria, priority, a new option, a requirement for a later version) as a list, and apply only what they approve. Never edit the entity just because a debate leaned one way.

@@ -32,7 +32,35 @@ Show each reviewed requirement as a requirement card (`formats.md`). Set `status
 
 The user answers each review note. Write their answer into `resolution`. Answers that change the requirement → edit it. Answers that are real choices → make them a decision (`stage: prerequisites`) and link it.
 
-Fill `touches` (expected file globs) once the decisions make the file layout clear — the pipeline checks use it to spot overlapping agents.
+Fill `touches` (expected file globs) once the decisions make the file layout clear — the hazard map and the pipeline checks depend on it.
+
+While reviewing, also offer two optional fields (the user confirms each):
+
+- **`group`** — a short label ("Search", "Settings") so related requirements sit together on the board and can be dragged onto one agent. Reuse existing group names.
+- **`model_hint: {model, effort?, reason}`** — the model you'd expect the work to need, with a one-line reason the user can judge ("date maths across time zones" → opus; "rename a field" → haiku). It is advice: pre-flight warns when the agent the requirement lands on uses another model. Use the guide in `stage-2-pipeline.md`.
+
+## 1.3b Hazards
+
+"Forge: analyze hazards V-NN" from the board, or open overlaps on the status card (`HAZARD` line), means:
+
+1. Run `forge.py hazards V-NN`. It lists what the script found mechanically: requirements whose `touches` overlap (**critical** when nothing orders them, **warning** when `depends_on` does), broken or circular `depends_on`, requirements without `touches`, and clusters that share files.
+2. Analyze each one as a peer. Read the code when it helps: shared hub files (`package.json`, routers, API clients, global styles) collide more than leaf files; two changes to the same file can still be independent (different functions), and two different files can still conflict (a shared type).
+3. Record your verdict on one of the requirements (normally the later one), naming the other in `with`:
+
+   ```yaml
+   hazards:
+     - level: critical          # critical: parallel agents would break each other · warning: worth a look
+       with: [REQ-004]
+       files: ["src/api/client.*"]
+       summary: Both change how the client requests temperatures   # ≤ 100 chars, plain words
+       fix: "Same agent for both, or depends_on: [REQ-004]"       # 1–2 concrete options, never applied by you
+       source: claude
+   ```
+
+   You may downgrade a detected overlap to `warning` (explain why in `summary`) or add hazards the script can't see. Don't record anything for pairs that are genuinely fine. Instead, tell the user why.
+4. Show the result as a table (level · requirements · files · fix). The user resolves each hazard on the board or in chat. Write their words into `resolution`. If they pick a fix that changes a requirement (`depends_on`, `touches`, a merge of two requirements), make that edit **only after they confirm it**.
+
+An open **critical** hazard blocks approving the requirement it is recorded on, and freezing the version. Warnings never block.
 
 ## 1.4 Approve and freeze
 
@@ -44,4 +72,5 @@ Run `forge.py check` after writing.
 ## Gate → stage 2
 
 - Version `status: frozen`.
+- No open critical hazards (`forge.py hazards` shows 0).
 - Every `must` requirement has at least one acceptance criterion with `check: test`.

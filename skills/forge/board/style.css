@@ -282,3 +282,24 @@ a.idlink:hover { border-bottom-style: solid; }
 .brow .track { height: 10px; background: var(--sunken); border-radius: 2px; }
 .brow .track .fill { height: 100%; background: var(--ink-2); border-radius: 0 4px 4px 0; min-width: 2px; }
 .brow .track .fill.alt { background: var(--muted); }
+
+/* ---------- groups, hazards, dependency map */
+.rgroup .ghead { display: flex; align-items: center; gap: 10px; padding: 4px 4px 8px; cursor: pointer; user-select: none; }
+.rgroup .ghead .chev { display: inline-block; transition: transform .15s; color: var(--muted); }
+.rgroup .ghead .chev.open { transform: rotate(90deg); }
+.req.cursor > .head { box-shadow: inset 3px 0 0 var(--accent); }
+.req .facts { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 12px; font-size: 13px; }
+.hz { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.hz.critical { border-left-color: var(--bad); }
+.hz.done { border-left-color: var(--good); opacity: .75; }
+.hz code { font: 12px var(--mono); background: var(--sunken); padding: 1px 4px; border-radius: 4px; }
+table.matrix th.c, table.matrix td.c { text-align: center; min-width: 74px; }
+table.matrix td.c { font-size: 15px; color: var(--ink-2); }
+table.matrix tr.shared.critical td { background: var(--bad-wash); }
+table.matrix tr.shared.warning td { background: var(--warn-wash, rgba(250,178,25,.12)); }
+table.matrix tr.shared.critical .i { color: var(--bad-ink); } table.matrix tr.shared.warning .i { color: var(--warn-ink); }
+.pgroup + .pgroup { margin-top: 12px; }
+.pghead { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 2px 0 6px; cursor: grab; }
+.chip.req.off { border-color: var(--warn); color: var(--warn-ink); }
+.kbd { font: 600 11.5px var(--mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--surface); }
+table.keys td { padding: 4px 8px; } table.keys td:first-child { white-space: nowrap; }

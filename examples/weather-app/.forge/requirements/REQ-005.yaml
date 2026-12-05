@@ -13,3 +13,4 @@ review:
     kind: suggestion
     note: "Consider splitting: layout of current weather vs layout of forecast strip."
     resolution: "Keep together; both are one CSS file for now."
+group: Layout

@@ -47,6 +47,17 @@ ls -la ~/.claude/skills/forge     # should point to path/to/forge/skills/forge
 - [ ] D6 ◆ · In chat: `continue`. Expect: Claude proposes edits from your conclusion and **waits for your OK** before changing REQ-001.
 - [ ] D7 · Terminal: `python3 path/to/forge/skills/forge/scripts/forge.py discuss REQ-001` prints the whole thread.
 
+## D2 · Groups, model hints, hazards, keys (free, unless marked)
+
+- [ ] H1 · Press `?`: the shortcut list opens. Esc closes it.
+- [ ] H2 · Press `n`: a new-requirement dialog opens. In a criterion, Enter adds the next one. Ctrl+Enter saves.
+- [ ] H3 · Write a second requirement with the **same Group** and the same Expected file as REQ-001 (e.g. `src/slugify.py`). Expect: both sit under one group header; each shows a red **critical** chip.
+- [ ] H4 · Requirements → **Dependency map** (or press `m`). Expect: the shared file row is tinted ✕, "not analyzed" in the hazard table, Freeze disabled.
+- [ ] H5 ◆ · Copy the **Ask Claude** line, paste it in chat. Expect: Claude runs `forge.py hazards`, records a hazard with a suggested fix, and **doesn't change the requirements** until you confirm.
+- [ ] H6 · Resolve the hazard on the requirement card (type what you decided → **Resolve**). Expect: critical count drops; Approve becomes available.
+- [ ] H7 · Edit a requirement → Suggested model `opus` with a reason. Later in E, put it on a haiku agent. Expect: a pre-flight warning and an ! on the chip; **Use opus** in the agent panel fixes it.
+- [ ] H8 · `j`/`k` move the highlight, `e` edits, `a` approves, `g p` opens the pipeline.
+
 ## E · Stage 2 pipeline ◆
 
 | # | Do | Expect |

@@ -22,6 +22,8 @@ On the board:
 - Each requirement and decision has a **Discussion with Claude**, kept in `.forge/discussions/`.
 - The overview shows **tokens per run and per version**, against an optional version budget.
 - The pipeline canvas scrolls. Drag empty space to pan.
+- Requirements can have a **group**, a **suggested model** (pre-flight warns on a mismatch) and **hazards**. Requirements → **Dependency map** shows which requirements expect to change the same files.
+- Press `?` for keyboard shortcuts: `n` new requirement, `j`/`k`/`e`/`a` to move through, edit and approve requirements, `g`+letter to switch views, `Ctrl+S` to save a pipeline.
 
 ## Use the skill in any Claude Code session
 

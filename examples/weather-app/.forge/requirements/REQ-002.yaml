@@ -17,3 +17,5 @@ review:
     kind: risk
     note: "REQ-001 and REQ-002 both touch src/api/client — agents will overlap."
     resolution: "Same agent builds both."
+group: Search
+model_hint: { model: opus, effort: high, reason: "Three error paths with retry logic; easy to get subtly wrong" }

@@ -33,7 +33,7 @@ const UI = {
   view: (location.hash.slice(1) || 'overview'),
   version: null,
   open: new Set(),          // expanded requirement ids
-  reqFilter: 'all', reqSearch: '',
+  reqFilter: 'all', reqSearch: '', reqMode: 'list', reqCursor: null, groupClosed: new Set(), lastGroup: '',
   decPick: {}, decWhy: {},
   flagFilter: 'open', flagSearch: '', flagOpen: null,
   run: null, runDetail: null, runDetailTag: null,
@@ -170,6 +170,7 @@ function boot() {
     document.querySelector('.modal-back')?.remove();
     goto(a.dataset.goto);
   }, true);
+  document.addEventListener('keydown', onKey);
   document.addEventListener('focusout', () => setTimeout(() => { if (UI.pendingRender && !editing()) render(); }, 0));
   poll();
   setInterval(poll, 1500);
@@ -321,5 +322,107 @@ function renderNav() {
       d.ledger_check.errors.length
         ? h('div', null, chip('fail', `${d.ledger_check.errors.length} ledger error(s)`))
         : h('div', null, chip('pass', 'Ledger valid')),
-      h('div', { style: { marginTop: '6px' } }, `schema ${d.config.schema}`)));
+      h('div', { style: { marginTop: '6px' } }, `schema ${d.config.schema}`),
+      h('div', { style: { marginTop: '6px', cursor: 'pointer' }, onclick: showKeys }, h('span', { class: 'kbd' }, '?'), ' shortcuts')));
+}
+
+
+// ---------------------------------------------------------------- keyboard
+const KEYS = [
+  ['Anywhere', [
+    ['?', 'Show these shortcuts'],
+    ['g then o · r · d · p · u · f', 'Go to Overview · Requirements · Decisions · Pipeline · Runs · Flags'],
+    ['[  ]', 'Previous / next version'],
+    ['/', 'Search in the current view'],
+    ['n', 'New requirement'],
+    ['Esc', 'Close the dialog · leave a field · clear the selection'],
+    ['Ctrl+Enter', 'In a dialog: save · in a discussion: send'],
+  ]],
+  ['Requirements', [
+    ['j  k', 'Move down / up'],
+    ['Enter  o', 'Open or close the selected requirement'],
+    ['e', 'Edit it'], ['a', 'Approve it'], ['c', 'Write in its discussion'],
+    ['m', 'Switch between list and dependency map'],
+    ['Enter (in a criterion)', 'Add the next criterion · Backspace on an empty one removes it'],
+  ]],
+  ['Pipeline', [
+    ['a  v', 'Add an agent / a validator'],
+    ['Ctrl+S', 'Save the pipeline'],
+    ['Delete', 'Delete the selected block'],
+  ]],
+];
+
+function showKeys() {
+  modal('Keyboard shortcuts', KEYS.map(([title, rows]) => [h('div', { class: 'subhead' }, title),
+    h('table', { class: 'keys' }, rows.map(([k, what]) => h('tr', null, h('td', null, k.split(/\s{2,}| (?=then)|(?<=then) /).map((x) => x === 'then' || x === '·' ? ` ${x} ` : h('span', { class: 'kbd' }, x))), h('td', { class: 'ink2' }, what))))]));
+}
+
+let gPending = 0;
+function onKey(e) {
+  if (!S.data) return;
+  const tag = document.activeElement?.tagName;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(tag) || document.activeElement?.isContentEditable;
+  const dlg = document.querySelector('.modal-back');
+  const mod = e.ctrlKey || e.metaKey;
+
+  if (e.key === 'Escape') {
+    if (dlg) { dlg.remove(); e.preventDefault(); return; }
+    if (typing) { document.activeElement.blur(); return; }
+    if (UI.view === 'pipeline' && P.sel) { P.sel = null; render(); }
+    return;
+  }
+  if (mod && e.key === 'Enter' && dlg) { (dlg.querySelector('[data-primary]') || dlg.querySelector('.mf .btn.primary'))?.click(); e.preventDefault(); return; }
+  if (mod && (e.key === 's' || e.key === 'S') && UI.view === 'pipeline') { e.preventDefault(); if (P.dirty) savePipeline(); return; }
+  if (typing || dlg || mod || e.altKey) return;
+
+  const k = e.key;
+  if (gPending && Date.now() - gPending < 1200) {
+    gPending = 0;
+    const to = { o: 'overview', r: 'requirements', d: 'decisions', p: 'pipeline', u: 'runs', f: 'flags' }[k];
+    if (to) { location.hash = to; e.preventDefault(); }
+    return;
+  }
+  if (k === 'g') { gPending = Date.now(); return; }
+  if (k === '?') { showKeys(); return; }
+  if (k === '/') { const i = $('#main input.input[placeholder^="Search"]'); if (i) { e.preventDefault(); i.focus(); i.select(); } return; }
+  if (k === '[' || k === ']') {
+    const ids = Object.keys(D().versions).sort(); const i = ids.indexOf(UI.version) + (k === ']' ? 1 : -1);
+    if (ids[i]) { UI.version = ids[i]; localStorage.setItem('forge.version', ids[i]); UI.run = null; render(); toast(`${ids[i]} · ${D().versions[ids[i]].name || ''}`); }
+    return;
+  }
+  if (k === 'n') {
+    if (version().status !== 'planning') { toast(`${UI.version} is ${version().status}: new requirements go to a version in planning`, true); return; }
+    if (UI.view !== 'requirements') location.hash = 'requirements';
+    e.preventDefault(); editRequirement(); return;
+  }
+  if (UI.view === 'requirements') return reqKey(e, k);
+  if (UI.view === 'pipeline' && P.doc) {
+    if (k === 'a' || k === 'v') { addBlock(k === 'a' ? 'agent' : 'validator'); render(); }
+    if (k === 'Delete' && P.sel) { if (confirm(`Delete ${P.sel}?`)) removeBlock(P.sel); }
+  }
+}
+
+function reqKey(e, k) {
+  if (k === 'm') { UI.reqMode = UI.reqMode === 'map' ? 'list' : 'map'; render(); return; }
+  if (UI.reqMode !== 'list') return;
+  const ids = [...document.querySelectorAll('#reqlist .req[data-id]')].map((x) => x.dataset.id);
+  if (!ids.length) return;
+  const cur = ids.indexOf(UI.reqCursor);
+  const r = D().requirements[UI.reqCursor];
+  if (k === 'j' || k === 'k' || k === 'ArrowDown' || k === 'ArrowUp') {
+    e.preventDefault();
+    const next = ids[Math.max(0, Math.min(ids.length - 1, cur < 0 ? 0 : cur + (k === 'j' || k === 'ArrowDown' ? 1 : -1)))];
+    UI.reqCursor = next; render();
+    document.querySelector(`.req[data-id="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  if (!r) return;
+  if (k === 'Enter' || k === 'o') { UI.open.has(r.id) ? UI.open.delete(r.id) : UI.open.add(r.id); render(); }
+  else if (k === 'e' && ['draft', 'reviewed', 'approved'].includes(r.status)) { e.preventDefault(); editRequirement(r); }
+  else if (k === 'a' && ['draft', 'reviewed'].includes(r.status)) api('/api/requirement/status', { id: r.id, status: 'approved' }, `${r.id} approved`);
+  else if (k === 'c') {
+    e.preventDefault();
+    UI.open.add(r.id); (UI.discOpen = UI.discOpen || new Set()).add(r.id); render();
+    document.querySelector(`.req[data-id="${r.id}"] .composer textarea`)?.focus();
+  }
 }

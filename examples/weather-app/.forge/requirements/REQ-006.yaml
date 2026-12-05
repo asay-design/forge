@@ -1,0 +1,21 @@
+id: REQ-006
+title: Units toggle (°C / °F)
+description: |
+  A switch in the header changes every temperature on screen between
+  Celsius and Fahrenheit. The choice is remembered.
+acceptance:
+  - { id: REQ-006.a, text: "Switching to °F converts current and forecast temperatures", check: test }
+  - { id: REQ-006.b, text: "The unit survives a reload", check: test }
+priority: should
+status: reviewed
+version: V-02
+group: Settings
+touches: ["src/api/client.*", "src/styles/**", "src/settings/**"]
+model_hint: { model: haiku, effort: low, reason: "Small, mechanical change once the API returns both units" }
+hazards:
+  - level: critical
+    with: [REQ-004]
+    files: ["src/api/client.*"]
+    summary: Both change how the API client requests temperatures (units parameter vs forecast endpoint)
+    fix: "Build REQ-004 and REQ-006 in the same agent, or add depends_on: [REQ-004] so the toggle builds on the finished client"
+    source: claude

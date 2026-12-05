@@ -39,6 +39,7 @@ PRIORITY = ("must", "should", "could")
 CHECKS = ("test", "manual", "review")
 REVIEW_KINDS = ("question", "risk", "suggestion")
 V_KINDS = ("unit", "integration", "e2e", "lint", "review")
+HAZARD_LEVELS = ("warning", "critical")
 ICON = {"idle": "⚪", "active": "🔵", "pass": "🟢", "warn": "🟡", "fail": "🔴"}
 
 KINDS = {  # kind -> (prefix, width, folder or None)
@@ -259,6 +260,25 @@ def check_ledger(rep):
         for d in r.get("depends_on") or []:
             if d not in reqs:
                 rep.err(f"{w}: depends_on {d}, which has no file")
+        check_len(rep, w, "group", r.get("group"), 30)
+        mh = r.get("model_hint")
+        if mh is not None:
+            if not isinstance(mh, dict):
+                rep.err(f"{w}: model_hint must be {{model, effort?, reason}}")
+            else:
+                check_enum(rep, w, "model_hint.model", mh.get("model"), MODELS)
+                if mh.get("effort") is not None:
+                    check_enum(rep, w, "model_hint.effort", mh.get("effort"), EFFORTS)
+        for i, hz in enumerate(r.get("hazards") or []):
+            check_enum(rep, w, f"hazards[{i}].level", hz.get("level"), HAZARD_LEVELS)
+            for o in hz.get("with") or []:
+                if o not in reqs:
+                    rep.err(f"{w}: hazards[{i}] names {o}, which has no file")
+            if not hz.get("summary"):
+                rep.err(f"{w}: hazards[{i}] needs a summary")
+        open_crit = [hz for hz in r.get("hazards") or [] if hz.get("level") == "critical" and not hz.get("resolution")]
+        if r.get("status") in ("approved", "building", "passing", "failing") and open_crit:
+            rep.err(f"{w}: is {r['status']} with {len(open_crit)} open critical hazard(s)")
     for did, d in decs.items():
         w = did
         check_enum(rep, w, "status", d.get("status"), D_STATUS)
@@ -360,6 +380,29 @@ def check_pipeline(rep, pid):
     free = [a for a, ag in agents.items() if ag.get("role", "build") == "build" and not ag.get("owns")]
     rep.need(not free, "every builder has a list of files it may change"
              + (f" ({', '.join(free)} may change any file)" if free else ""), level="warn")
+    builder_of = {r: a for a, ag in agents.items() if ag.get("role", "build") == "build"
+                  for r in ag.get("requirements") or []}
+    mism = []
+    for r, a in sorted(builder_of.items()):
+        mh = reqs.get(r, {}).get("model_hint") or {}
+        if mh.get("model") and mh["model"] != agents[a].get("model"):
+            stronger = MODELS.index(agents[a].get("model", "sonnet")) > MODELS.index(mh["model"]) if agents[a].get("model") in MODELS else False
+            mism.append(f"{r} suggests {mh['model']}, {a} uses {agents[a].get('model')}"
+                        + (" (costs more)" if stronger else " (may struggle)")
+                        + (f": {mh['reason']}" if mh.get("reason") else ""))
+    rep.need(not mism, "every agent uses the model its requirements suggest"
+             + (f" ({'; '.join(mism)})" if mism else ""), level="warn")
+    hz = hazard_map(pipe.get("version"))
+    split = []
+    for d in hz["detected"]:
+        a, b = d["reqs"]
+        if builder_of.get(a) and builder_of.get(b) and builder_of[a] != builder_of[b]:
+            split.append(f"{a} ({builder_of[a]}) and {b} ({builder_of[b]}) touch {', '.join(d['files'])}"
+                         + ("" if d["ordered"] else ", with no order between them"))
+    rep.need(not split, "requirements that touch the same files are built by the same agent"
+             + (f" ({'; '.join(split)})" if split else ""), level="warn")
+    crit_open = [f"{h['req']}: {h['summary']}" for h in hz["recorded"] if h["level"] == "critical" and not h.get("resolution")]
+    rep.need(not crit_open, "no open critical hazards" + (f" ({'; '.join(crit_open)})" if crit_open else ""))
     fed = {a for x in vals.values() for a in x.get("feeds") or []}
     lonely = [a for a, ag in agents.items() if a not in fed and ag.get("role", "build") == "build"]
     rep.need(not lonely, "every builder is fed by a validator"
@@ -446,6 +489,120 @@ def human_dur(s):
 def human_tok(t):
     return "–" if t is None else (f"{t / 1000:.0f}k" if t >= 1000 else str(t))
 
+
+# ---------------------------------------------------------------- hazards
+HUB_FILES = ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "pyproject.toml",
+             "requirements.txt", "Cargo.toml", "go.mod", "*.lock", "**/index.*", "**/routes.*", "**/config.*")
+
+
+def _reach(reqs, start):
+    seen, stack = set(), list(reqs.get(start, {}).get("depends_on") or [])
+    while stack:
+        x = stack.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        stack.extend(reqs.get(x, {}).get("depends_on") or [])
+    return seen
+
+
+def hazard_map(vid):
+    """Mechanical hazards for one version's requirements, plus what Claude recorded.
+
+    detected: pairs whose `touches` overlap. Critical when nothing orders them
+    (parallel agents would edit the same files), warning when depends_on does.
+    """
+    reqs = requirements()
+    v = entities("versions").get(vid, {})
+    active = [r for r in v.get("requirements") or [] if r in reqs and reqs[r].get("status") != "dropped"]
+    reach = {r: _reach(reqs, r) for r in active}
+    detected, deps = [], []
+    for i, a in enumerate(active):
+        for b in active[i + 1:]:
+            ov = any_overlap(reqs[a].get("touches"), reqs[b].get("touches"))
+            if not ov:
+                continue
+            ordered = b in reach[a] or a in reach[b]
+            hub = any(fnmatch.fnmatch(x.split(" ↔ ")[0], h) or x.split(" ↔ ")[0].endswith(h)
+                      for x in ov for h in HUB_FILES)
+            detected.append({"reqs": [a, b], "files": sorted({x.split(" ↔ ")[0] for x in ov}),
+                             "ordered": ordered, "hub": hub,
+                             "level": "warning" if ordered else "critical"})
+    for r in active:
+        for d in reqs[r].get("depends_on") or []:
+            if d not in reqs:
+                deps.append({"req": r, "level": "critical", "summary": f"depends on {d}, which doesn't exist"})
+            elif reqs[d].get("status") == "dropped":
+                deps.append({"req": r, "level": "critical", "summary": f"depends on {d}, which was dropped"})
+            elif reqs[d].get("version") != vid:
+                dv = entities("versions").get(reqs[d].get("version"), {})
+                if dv.get("status") != "released":
+                    deps.append({"req": r, "level": "warning",
+                                 "summary": f"depends on {d} in {reqs[d].get('version')}, not released yet"})
+        if r in reach[r]:
+            deps.append({"req": r, "level": "critical", "summary": "is part of a depends_on cycle"})
+    missing = [r for r in active if not reqs[r].get("touches")]
+    recorded = []
+    for r in active:
+        for i, hz in enumerate(reqs[r].get("hazards") or []):
+            recorded.append({"req": r, "index": i, **hz})
+    # a detected pair counts as analyzed once Claude recorded a hazard naming both
+    pairs = {frozenset([h["req"], o]) for h in recorded for o in h.get("with") or []}
+    for d in detected:
+        d["analyzed"] = frozenset(d["reqs"]) in pairs
+    # clusters: requirements linked by shared files, i.e. candidates for one agent
+    parent = {r: r for r in active}
+
+    def find(x):
+        while parent[x] != x:
+            x = parent[x]
+        return x
+    for d in detected:
+        parent[find(d["reqs"][0])] = find(d["reqs"][1])
+    groups = {}
+    for r in active:
+        groups.setdefault(find(r), []).append(r)
+    clusters = [sorted(g) for g in groups.values() if len(g) > 1]
+    files = {}
+    for r in active:
+        for g in reqs[r].get("touches") or []:
+            files.setdefault(g, []).append(r)
+    open_rec = [h for h in recorded if not h.get("resolution")]
+    return {"version": vid, "detected": detected, "dependencies": deps, "missing_touches": missing,
+            "recorded": recorded, "clusters": clusters, "files": files,
+            "open_critical": sum(1 for h in open_rec if h.get("level") == "critical")
+            + sum(1 for d in detected if d["level"] == "critical" and not d["analyzed"])
+            + sum(1 for d in deps if d["level"] == "critical"),
+            "open_warning": sum(1 for h in open_rec if h.get("level") == "warning"),
+            "unanalyzed": sum(1 for d in detected if not d["analyzed"])}
+
+
+def cmd_hazards(a):
+    need_ledger()
+    vid = a.version or config().get("current_version")
+    hz = hazard_map(vid)
+    if a.json:
+        print(json.dumps(hz, indent=1, default=str))
+        return
+    print(f"**Hazards in {vid}** · {hz['open_critical']} critical open · {hz['open_warning']} warning(s) open"
+          f" · {hz['unanalyzed']} detected overlap(s) not analyzed yet")
+    if hz["detected"]:
+        print("\n| Requirements | Shared files | Order | Level | Analyzed |\n|---|---|---|---|---|")
+        for d in hz["detected"]:
+            print(f"| {' + '.join(d['reqs'])} | {', '.join(d['files'])}{' (hub)' if d['hub'] else ''} | "
+                  f"{'depends_on' if d['ordered'] else 'none'} | {ICON['fail'] if d['level'] == 'critical' else ICON['warn']} "
+                  f"{d['level']} | {'yes' if d['analyzed'] else 'no'} |")
+    for d in hz["dependencies"]:
+        print(f"- {ICON['fail'] if d['level'] == 'critical' else ICON['warn']} {d['req']} {d['summary']}")
+    if hz["missing_touches"]:
+        print(f"- {ICON['warn']} no expected files (touches), so overlaps can't be checked: {', '.join(hz['missing_touches'])}")
+    if hz["clusters"]:
+        print("- Share files, candidates for one agent: " + " · ".join("{" + ", ".join(c) + "}" for c in hz["clusters"]))
+    if hz["recorded"]:
+        print("\nRecorded:")
+        for h in hz["recorded"]:
+            st = f"resolved: {h['resolution']}" if h.get("resolution") else "open"
+            print(f"- {h['req']}[{h['index']}] {h['level']}: {h['summary']} → fix: {h.get('fix', '–')} ({st})")
 
 # ---------------------------------------------------------------- discussions
 DISCUSSABLE = ("REQ-", "DEC-")
@@ -577,6 +734,7 @@ def status_info(vid=None):
             break
 
     vwaiting = [k for k in waiting_for_claude() if entity_version(k) == vid]
+    hazards = hazard_map(vid) if vid in versions else {"open_critical": 0, "open_warning": 0, "unanalyzed": 0}
     usage = token_usage(vid)
     nxt = "nothing waiting on you"
     if n == 0 and not profile():
@@ -585,6 +743,10 @@ def status_info(vid=None):
         nxt = f"choose an option for {', '.join(open_decs)}"
     elif unresolved:
         nxt = f"resolve review notes on {', '.join(unresolved)}"
+    elif n == 1 and hazards["unanalyzed"]:
+        nxt = f"ask Claude to analyze {hazards['unanalyzed']} file overlap(s) between requirements"
+    elif n == 1 and hazards["open_critical"]:
+        nxt = f"resolve {hazards['open_critical']} critical hazard(s) before freezing {vid}"
     elif n == 1:
         nxt = "write, review and approve requirements, then freeze " + vid
     elif n == 2:
@@ -602,7 +764,8 @@ def status_info(vid=None):
             "req_total": len(vreqs), "decided": sum(1 for x in decs.values() if x.get("status") == "decided"),
             "open_decisions": open_decs, "unresolved_reviews": unresolved,
             "open_flags": [{"id": k, **x} for k, x in flags.items()], "last_run": run_meta, "next": nxt,
-            "waiting_discussions": vwaiting, "usage": usage}
+            "waiting_discussions": vwaiting, "usage": usage,
+            "hazards": {k: hazards[k] for k in ("open_critical", "open_warning", "unanalyzed")}}
 
 
 def cmd_status(a):
@@ -624,6 +787,10 @@ def cmd_status(a):
         icon = ICON["pass"] if res == "pass" else ICON["active"] if res == "running" else ICON["fail"]
         tok = (r.get("tokens") or {}).get("total")
         print(f"RUN    {r['id']} {icon} {res} · {human_dur(r.get('duration_s'))} · {human_tok(tok)} tok")
+    hz = s["hazards"]
+    if s["version_status"] in ("planning", "frozen") and (hz["open_critical"] or hz["open_warning"] or hz["unanalyzed"]):
+        print(f"HAZARD {ICON['fail'] if hz['open_critical'] else ICON['warn']} {hz['open_critical']} critical · "
+              f"{hz['open_warning']} warning · {hz['unanalyzed']} not analyzed   (forge.py hazards)")
     u = s["usage"]
     if u["total"] or u["budget"]:
         cap = f" of {human_tok(u['budget'])} budget ({100 * u['total'] // u['budget']}%)" if u["budget"] else ""
@@ -1004,6 +1171,8 @@ def main():
     s.set_defaults(fn=cmd_event)
     s = sub.add_parser("validator-result"); s.add_argument("run"); s.add_argument("validator")
     s.add_argument("file"); s.set_defaults(fn=cmd_validator_result)
+    s = sub.add_parser("hazards", help="file overlaps and dependency problems between requirements")
+    s.add_argument("version", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_hazards)
     s = sub.add_parser("discuss", help="read or add to a discussion on a requirement or decision")
     s.add_argument("id", nargs="?"); s.add_argument("--as", dest="by", default="claude", choices=("user", "claude"))
     s.add_argument("--text", help="message to append ('-' reads stdin)")

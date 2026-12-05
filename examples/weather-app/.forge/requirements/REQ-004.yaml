@@ -20,3 +20,5 @@ review:
     kind: risk
     note: "Touches src/api/client like REQ-001; V-01 agents own that file."
     resolution: null
+group: Forecast
+model_hint: { model: sonnet, reason: "Standard UI list from an API call" }

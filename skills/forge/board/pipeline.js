@@ -170,22 +170,35 @@ function palette() {
   const owner = {};
   P.doc.agents.forEach((a) => (a.requirements || []).forEach((r) => { owner[r] = a.id; }));
   const unassigned = reqs.filter((r) => !owner[r.id]);
+  const groups = {};
+  reqs.forEach((r) => (groups[groupOf(r)] = groups[groupOf(r)] || []).push(r));
+  const names = Object.keys(groups).sort((a, b) => (a === 'Ungrouped') - (b === 'Ungrouped') || a.localeCompare(b));
+  const clusters = hzOf(UI.version).clusters;
+  const reqChip = (r) => h('div', {
+    class: 'chip req' + (owner[r.id] ? ' assigned' : ''), draggable: true, title: r.title,
+    ondragstart: (e) => { e.dataTransfer.setData('text/req', JSON.stringify([r.id])); e.dataTransfer.effectAllowed = 'move'; },
+    style: { display: 'flex', whiteSpace: 'normal', padding: '6px 8px', borderRadius: '8px', lineHeight: '1.3' } },
+  h('div', { class: 'grow' }, h('div', { class: 'row', style: { gap: '4px' } }, r.id, owner[r.id] ? h('span', { class: 'muted' }, `→ ${owner[r.id]}`) : null,
+    h('span', { class: 'grow' }), hintChip(r, P.doc.agents.find((a) => a.id === owner[r.id])?.model), hazardChip(r.id)),
+  h('div', { style: { fontFamily: 'system-ui', fontSize: '12px', color: 'var(--ink-2)' } }, r.title)));
   return h('aside', { class: 'side' },
     h('h3', null, 'Requirements'),
-    h('p', { class: 'small muted', style: { margin: '4px 0 10px' } }, 'Drag onto an agent to assign.'),
-    reqs.length ? h('div', { class: 'col' }, reqs.map((r) => h('div', {
-      class: 'chip req' + (owner[r.id] ? ' assigned' : ''), draggable: true, title: r.title,
-      ondragstart: (e) => { e.dataTransfer.setData('text/req', r.id); e.dataTransfer.effectAllowed = 'move'; },
-      style: { display: 'flex', whiteSpace: 'normal', padding: '6px 8px', borderRadius: '8px', lineHeight: '1.3' } },
-    h('div', { class: 'grow' }, h('div', null, r.id, owner[r.id] ? h('span', { class: 'muted' }, ` → ${owner[r.id]}`) : null),
-      h('div', { style: { fontFamily: 'system-ui', fontSize: '12px', color: 'var(--ink-2)' } }, r.title)))))
+    h('p', { class: 'small muted', style: { margin: '4px 0 10px' } }, 'Drag onto an agent to assign. Drag a group name to assign the whole group.'),
+    reqs.length ? names.map((g) => h('div', { class: 'pgroup' },
+      names.length > 1 || g !== 'Ungrouped' ? h('div', { class: 'pghead', draggable: true, title: `Drag to assign all of ${g}`,
+        ondragstart: (e) => { e.dataTransfer.setData('text/req', JSON.stringify(groups[g].map((r) => r.id))); e.dataTransfer.effectAllowed = 'move'; } },
+      '⠿ ', g, h('span', { class: 'muted' }, ` ${groups[g].length}`)) : null,
+      h('div', { class: 'col' }, groups[g].map(reqChip))))
       : h('div', { class: 'muted small' }, 'No requirements in this version.'),
     unassigned.length ? h('div', { class: 'small', style: { marginTop: '12px', color: 'var(--warn-ink)' } }, `${unassigned.length} not assigned`) : null,
+    clusters.length ? h('div', { class: 'small', style: { marginTop: '12px' } }, h('div', { class: 'muted' }, 'Share files, better in one agent:'),
+      clusters.map((c) => h('div', { class: 'mono' }, c.join(' + ')))) : null,
     h('h3', { style: { marginTop: '22px' } }, 'How it works'),
     h('ul', { class: 'small ink2', style: { paddingLeft: '16px', margin: '6px 0' } },
       h('li', null, 'Agents build. Validators run tests and send flags back.'),
       h('li', null, 'Drag from a block’s dot to another block to connect a validator to the agent it checks.'),
-      h('li', null, 'Click a block to edit model, effort, files and checks.')));
+      h('li', null, 'Click a block to edit model, effort, files and checks.'),
+      h('li', null, 'Keys: a agent · v validator · Ctrl+S save · Del delete · ? all keys')));
 }
 
 // ---------------------------------------------------------------- canvas
@@ -265,8 +278,9 @@ function blockEl(b, kind, st, draw, svg) {
       kind === 'validator' ? h('span', { class: 'chip outline' }, b.kind) : h('span', { class: 'small muted' }, b.isolation === 'shared' ? 'shared checkout' : 'own worktree')),
     kind === 'agent'
       ? h('div', { class: 'reqs-in' }, (b.requirements || []).length
-        ? b.requirements.map((r) => h('span', { class: 'chip req', title: D().requirements[r]?.title || '' }, r,
-          h('span', { class: 'x', title: 'Unassign', onclick: (e) => { e.stopPropagation(); b.requirements = b.requirements.filter((x) => x !== r); touch(); render(); } }, '×')))
+        ? b.requirements.map((r) => { const mh = D().requirements[r]?.model_hint; const off = mh?.model && mh.model !== b.model;
+          return h('span', { class: 'chip req' + (off ? ' off' : ''), title: (D().requirements[r]?.title || '') + (off ? ` — suggests ${mh.model}${mh.reason ? ': ' + mh.reason : ''}` : '') }, off ? '! ' : null, r,
+          h('span', { class: 'x', title: 'Unassign', onclick: (e) => { e.stopPropagation(); b.requirements = b.requirements.filter((x) => x !== r); touch(); render(); } }, '×')); })
         : h('span', { class: 'placeholder' }, 'Drop requirements here'))
       : h('div', { class: 'small ink2' }, `${(b.checks || []).length} criteria`, (b.feeds || [])[0] ? ` · checks ${(b.feeds || [])[0]}` : h('span', { style: { color: 'var(--warn-ink)' } }, ' · not connected')));
   el.append(head, body);
@@ -334,10 +348,12 @@ function blockEl(b, kind, st, draw, svg) {
     el.addEventListener('dragleave', () => el.classList.remove('drop'));
     el.addEventListener('drop', (e) => {
       e.preventDefault(); el.classList.remove('drop');
-      const r = e.dataTransfer.getData('text/req'); if (!r) return;
-      P.doc.agents.forEach((a) => { a.requirements = (a.requirements || []).filter((x) => x !== r); });
-      b.requirements = [...(b.requirements || []), r];
+      const raw = e.dataTransfer.getData('text/req'); if (!raw) return;
+      let ids; try { ids = JSON.parse(raw); } catch { ids = [raw]; }
+      P.doc.agents.forEach((a) => { a.requirements = (a.requirements || []).filter((x) => !ids.includes(x)); });
+      b.requirements = [...(b.requirements || []), ...ids];
       touch(); P.sel = b.id; render();
+      if (ids.length > 1) toast(`${ids.length} requirements assigned to ${b.id}`);
     });
   }
   return el;
@@ -408,6 +424,7 @@ function agentForm(b) {
     field('Name', name), counted(name, 30),
     h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Model', model)), h('div', { class: 'grow' }, field('Effort', effort))),
     h('div', { class: 'small muted', style: { margin: '-4px 0 8px' } }, MODEL_HINT[b.model] || ''),
+    hintAdvice(b),
     field('Role', role, b.role === 'tests' ? 'writes the tests validators run' : 'builds requirements'),
     field('Requirements', h('div', { class: 'row wrap' }, (b.requirements || []).length ? b.requirements.map((r) => h('span', { class: 'chip req' }, r,
       h('span', { class: 'x', onclick: () => { b.requirements = b.requirements.filter((x) => x !== r); touch(); render(); } }, '×'))) : h('span', { class: 'small muted' }, 'Drag requirements onto the block'))),
@@ -456,6 +473,17 @@ function validatorForm(b) {
       h('span', null, h('span', { class: 'mono' }, c.id), ' ', h('span', { class: 'ink2' }, c.text), ' ', h('span', { class: 'chip outline', style: { lineHeight: '16px' } }, c.check))))
       : h('span', { class: 'small muted' }, 'No criteria in this version.'))),
     h('button', { class: 'btn sm ghost danger', style: { marginTop: '12px' }, onclick: () => removeBlock(b.id) }, 'Delete validator'));
+}
+
+function hintAdvice(b) {
+  const hints = (b.requirements || []).map((r) => [r, D().requirements[r]?.model_hint]).filter(([, mh]) => mh?.model);
+  if (!hints.length) return null;
+  const off = hints.filter(([, mh]) => mh.model !== b.model);
+  return h('div', { class: 'card', style: { padding: '8px 10px', margin: '0 0 10px', borderColor: off.length ? 'var(--warn)' : 'var(--line)' } },
+    h('div', { class: 'small ink2', style: { marginBottom: '4px' } }, off.length ? '! Its requirements suggest another model' : '✓ Matches what its requirements suggest'),
+    hints.map(([r, mh]) => h('div', { class: 'row small' }, h('span', { class: 'mono' }, r), h('b', null, mh.model + (mh.effort ? ' · ' + mh.effort : '')),
+      h('span', { class: 'grow muted', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: mh.reason || '' }, mh.reason || ''),
+      mh.model !== b.model ? h('button', { class: 'btn sm ghost', onclick: () => { b.model = mh.model; if (mh.effort) b.effort = mh.effort; touch(); render(); } }, `Use ${mh.model}`) : null)));
 }
 
 function removeBlock(id) {

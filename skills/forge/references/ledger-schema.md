@@ -148,11 +148,16 @@ Shown on the board as a **bullet** (`title`) that expands to `description` + cri
 | `status` | enum | ✔ | `draft` → `reviewed` → `approved` → `building` → `passing` · or `failing` · `dropped` |
 | `version` | Version ID | ✔ | Version it currently belongs to |
 | `depends_on` | REQ IDs | — | Ordering hint for the pipeline |
-| `touches` | path globs | — | Files it is expected to change; the board uses this to **warn about overlapping agents** |
+| `touches` | path globs | — | Files it is expected to change; drives the hazard map and the overlapping-agent checks |
+| `group` | string ≤ 30 | — | Label that groups requirements on the board; a whole group can be dragged onto an agent |
+| `model_hint` | `{model, effort?, reason}` | — | Suggested model for the work. Pre-flight **warns** when the agent building it uses another model |
+| `hazards[]` | `{level, with, files, summary, fix, source, resolution}` | — | Claude's analysis of conflicts with other requirements. `level`: `warning` · `critical`. `resolution` is written by you |
 | `review[]` | `{date, kind, note, resolution}` | — | Claude's peer review. `kind`: `question` · `risk` · `suggestion`. `resolution` is written by you |
 | `decisions` | DEC IDs | — | Decisions that shaped it |
 
-Rule: a requirement can only reach `approved` when every `review[]` item has a `resolution`.
+Rule: a requirement can only reach `approved` when every `review[]` item and every **critical** `hazards[]` item has a `resolution`. A version can't be frozen while `forge.py hazards` reports an open critical (including overlaps nobody has analyzed yet).
+
+Criterion IDs never change once given: editing keeps them, and a new criterion takes the next free letter.
 
 ### 5.5 Decision — `decisions/DEC-NNN.yaml`
 
@@ -330,3 +335,13 @@ A thread is **waiting for Claude** when its last line is a user `message`. `forg
 | `discussions/*.jsonl` + `forge.py discuss` | Debate a requirement or decision with Claude and keep the history next to it |
 | Version `budget.max_tokens` | See token use per run and accumulated per version against a ceiling |
 | Board: instant replies only through a logged-in `claude` CLI (`forge.yaml → discuss.cli`, or `FORGE_CLAUDE_CLI`) | Otherwise Claude answers in the user's session, which also has the code and conversation context |
+
+## 10. Additions: groups, model hints, hazards (2026-12-05)
+
+| Change | Why |
+|---|---|
+| Requirement `group` | Organize and assign related requirements together |
+| Requirement `model_hint` + pre-flight warning | The model the work needs is judged while the requirement is fresh; the pipeline is checked against it |
+| `forge.py hazards` + requirement `hazards[]` | Find agents that would collide on the same files *before* the pipeline exists; Claude suggests fixes, you resolve |
+| Pre-flight: overlapping requirements on different agents (warning), open critical hazards (error) | Carries the hazard analysis into stage 2 |
+| Stable criterion IDs on edit | Validators and flags reference criteria by ID |

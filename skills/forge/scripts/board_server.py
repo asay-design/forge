@@ -17,7 +17,7 @@ from urllib.parse import urlparse, parse_qs
 import forge
 from forge import (F, p, load_yaml, dump_yaml, read_jsonl, entities, requirements, config, profile,
                    next_id, flag_state, status_info, Report, check_ledger, check_pipeline, _set_field,
-                   discussions, discussion, add_message, DEFAULT_MODEL_IDS, MODELS, EFFORTS)
+                   discussions, discussion, add_message, DEFAULT_MODEL_IDS, MODELS, EFFORTS, hazard_map)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(os.path.dirname(HERE), "board")
@@ -107,6 +107,7 @@ def build_state():
         "runs": runs,
         "flags": flags,
         "status": {vid: status_info(vid) for vid in versions},
+        "hazards": {vid: hazard_map(vid) for vid in versions},
         "ledger_check": report_dict(ledger),
         "discussions": discussions(),
         "discuss": discuss_settings(),
@@ -179,17 +180,52 @@ def save_requirement(body):
     r["description"] = (body.get("description") or "").strip() + "\n"
     r["priority"] = body.get("priority") or r.get("priority") or "should"
     if "acceptance" in body:
-        acc = []
-        for i, c in enumerate(body["acceptance"] or []):
+        # existing criteria keep their id (validators and flags point at it); new ones get the next free letter
+        acc, used = [], {c.get("id") for c in r.get("acceptance") or []}
+        for c in body["acceptance"] or []:
             text = (c.get("text") or "").strip()
-            if text:
-                acc.append({"id": f"{rid}.{chr(97 + i)}", "text": text, "check": c.get("check") or "test"})
+            if not text:
+                continue
+            cid = c.get("id") if str(c.get("id") or "").startswith(rid + ".") else None
+            if not cid:
+                n = 0
+                while f"{rid}.{chr(97 + n)}" in used:
+                    n += 1
+                cid = f"{rid}.{chr(97 + n)}"
+            used.add(cid)
+            acc.append({"id": cid, "text": text, "check": c.get("check") or "test"})
         r["acceptance"] = acc
     r.setdefault("acceptance", [])
     if "touches" in body:
         r["touches"] = clean_list(body["touches"])
-    order = ["id", "title", "description", "acceptance", "priority", "status", "version", "depends_on",
-             "touches", "review", "decisions"]
+    if "group" in body:
+        g = (body.get("group") or "").strip()
+        if len(g) > 30:
+            raise ApiError("group name is longer than 30 characters")
+        if g:
+            r["group"] = g
+        else:
+            r.pop("group", None)
+    if "depends_on" in body:
+        deps = [d for d in clean_list(body["depends_on"]) if d != rid]
+        unknown = [d for d in deps if d not in reqs]
+        if unknown:
+            raise ApiError(f"{', '.join(unknown)} not found")
+        if deps:
+            r["depends_on"] = deps
+        else:
+            r.pop("depends_on", None)
+    if "model_hint" in body:
+        mh = body.get("model_hint") or {}
+        if mh.get("model"):
+            if mh["model"] not in MODELS or (mh.get("effort") and mh["effort"] not in EFFORTS):
+                raise ApiError("unknown model or effort")
+            r["model_hint"] = {k: v for k, v in (("model", mh["model"]), ("effort", mh.get("effort")),
+                                                  ("reason", (mh.get("reason") or "").strip())) if v}
+        else:
+            r.pop("model_hint", None)
+    order = ["id", "title", "description", "acceptance", "priority", "status", "version", "group", "depends_on",
+             "touches", "model_hint", "review", "hazards", "decisions"]
     out = {k: r[k] for k in order if k in r}
     out.update({k: v for k, v in r.items() if k not in out})
     dump_yaml(p("requirements", rid + ".yaml"), out)
@@ -219,6 +255,20 @@ def resolve_review(body):
     return {"id": rid}
 
 
+def resolve_hazard(body):
+    rid, idx, text = body.get("id"), body.get("index"), (body.get("resolution") or "").strip()
+    reqs = requirements()
+    if rid not in reqs:
+        raise ApiError(f"{rid} not found", 404)
+    r = reqs[rid]
+    hz = r.get("hazards") or []
+    if not isinstance(idx, int) or not 0 <= idx < len(hz):
+        raise ApiError("no such hazard")
+    hz[idx]["resolution"] = text or None
+    dump_yaml(p("requirements", rid + ".yaml"), r)
+    return {"id": rid}
+
+
 def set_req_status(body):
     rid, status = body.get("id"), body.get("status")
     reqs = requirements()
@@ -231,6 +281,9 @@ def set_req_status(body):
             raise ApiError(f"resolve the {len(open_notes)} open review note(s) first")
         if not r.get("acceptance"):
             raise ApiError("add at least one acceptance criterion first")
+        crit = [h for h in r.get("hazards") or [] if h.get("level") == "critical" and not h.get("resolution")]
+        if crit:
+            raise ApiError(f"resolve the {len(crit)} critical hazard(s) first")
     if status not in ("approved", "dropped", "draft", "reviewed"):
         raise ApiError("the board can set approved, dropped, draft or reviewed")
     _set_field(p("requirements", rid + ".yaml"), "status", status)
@@ -266,6 +319,9 @@ def freeze_version(body):
         raise ApiError(f"approve or drop {', '.join(pending)} first")
     if not v.get("requirements"):
         raise ApiError("a version needs at least one requirement")
+    hz = hazard_map(vid)
+    if hz["open_critical"]:
+        raise ApiError(f"{hz['open_critical']} critical hazard(s) open: see the dependency map")
     v["status"] = "frozen"
     v.setdefault("dates", {})["frozen"] = today()
     dump_yaml(p("versions", vid + ".yaml"), v)
@@ -462,6 +518,7 @@ POSTS = {
     "/api/requirement": save_requirement,
     "/api/requirement/status": set_req_status,
     "/api/review/resolve": resolve_review,
+    "/api/hazard/resolve": resolve_hazard,
     "/api/decision/choose": decide,
     "/api/version/freeze": freeze_version,
     "/api/version/release": release_version,
