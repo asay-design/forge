@@ -1,0 +1,15 @@
+id: REQ-005
+title: Readable on a phone
+description: The layout works on a 375 px wide screen without horizontal scrolling.
+acceptance:
+  - { id: REQ-005.a, text: "No horizontal scroll at 375 px width", check: test }
+  - { id: REQ-005.b, text: "Forecast cards wrap or scroll inside their strip", check: review }
+priority: should
+status: reviewed
+version: V-02
+touches: ["src/styles/**"]
+review:
+  - date: 2026-12-05
+    kind: suggestion
+    note: "Consider splitting: layout of current weather vs layout of forecast strip."
+    resolution: "Keep together; both are one CSS file for now."

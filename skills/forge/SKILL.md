@@ -48,5 +48,15 @@ These rules are the point of Forge. Each one exists because the user wants to st
 | `event RUN KIND [k=v …]` | Append an event |
 | `validator-result RUN VAL-N FILE` | Record a validator's JSON result; opens and resolves flags |
 | `run finish RUN` | Compute `run.yaml` and update requirement statuses |
+| `board [--port N]` | Open the visual board at `http://127.0.0.1:7777` (see below) |
 
 Requirements, decisions and versions are YAML you write directly with the Write tool, using IDs from `next-id`. Run `check` after writing them.
+
+## The board
+
+`forge.py board` serves a local page that shows and edits the same ledger: overview with stage gates, requirements with review notes, decisions as option tables, a pipeline canvas (drag agents and validators, assign requirements, wire validators to agents), live run progress, and flag history.
+
+- Offer it when the user starts stage 1 or 2, and whenever they ask "where are we?". Run it in the background so the session stays free.
+- The user may change the ledger from the board between your turns: re-read files (or `forge.py status`) before acting, never rely on what you remember of them.
+- Runs are still yours to orchestrate. When the user pastes `Forge: run PIPE-…` from the board, follow stage 3.
+

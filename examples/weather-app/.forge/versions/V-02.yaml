@@ -1,0 +1,11 @@
+id: V-02
+name: Forecasts
+goal: Show a 5-day forecast for the searched city, readable on a phone
+status: planning
+requirements: [REQ-004, REQ-005]
+decisions: [DEC-003]
+pipeline: null
+out_of_scope:
+  - Hourly forecast
+  - Weather alerts
+dates: { created: 2026-12-05, frozen: null, released: null }

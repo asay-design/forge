@@ -1,20 +1,24 @@
-{"ts":"2026-12-05T10:00:00Z","kind":"run_started"}
-{"ts":"2026-12-05T10:00:02Z","kind":"agent_started","agent":"AG-1","loop":1}
-{"ts":"2026-12-05T10:00:02Z","kind":"agent_started","agent":"AG-2","loop":1}
-{"ts":"2026-12-05T10:03:40Z","kind":"agent_finished","agent":"AG-2","loop":1,"tokens":21000}
-{"ts":"2026-12-05T10:03:41Z","kind":"validator_started","validator":"VAL-2"}
-{"ts":"2026-12-05T10:04:05Z","kind":"validator_result","validator":"VAL-2","passed":["REQ-003.a"],"failed":[],"log":"logs/VAL-2-1.txt"}
-{"ts":"2026-12-05T10:07:12Z","kind":"agent_finished","agent":"AG-1","loop":1,"tokens":88000}
-{"ts":"2026-12-05T10:07:13Z","kind":"validator_started","validator":"VAL-1"}
-{"ts":"2026-12-05T10:08:01Z","kind":"validator_result","validator":"VAL-1","passed":["REQ-001.a","REQ-001.b","REQ-002.a"],"failed":["REQ-002.b","REQ-002.c"],"log":"logs/VAL-1-1.txt"}
-{"ts":"2026-12-05T10:08:01Z","kind":"flag_opened","flag":"FLAG-0001"}
-{"ts":"2026-12-05T10:08:01Z","kind":"flag_opened","flag":"FLAG-0002"}
-{"ts":"2026-12-05T10:08:02Z","kind":"loop","agent":"AG-1","loop":2,"reason":["FLAG-0001","FLAG-0002"]}
-{"ts":"2026-12-05T10:11:30Z","kind":"agent_finished","agent":"AG-1","loop":2,"tokens":52000}
-{"ts":"2026-12-05T10:12:20Z","kind":"validator_result","validator":"VAL-1","passed":["REQ-001.a","REQ-001.b","REQ-002.a","REQ-002.b"],"failed":["REQ-002.c"],"log":"logs/VAL-1-2.txt"}
-{"ts":"2026-12-05T10:12:20Z","kind":"flag_resolved","flag":"FLAG-0001"}
-{"ts":"2026-12-05T10:12:21Z","kind":"loop","agent":"AG-1","loop":3,"reason":["FLAG-0002"]}
-{"ts":"2026-12-05T10:15:02Z","kind":"agent_finished","agent":"AG-1","loop":3,"tokens":47000}
-{"ts":"2026-12-05T10:15:50Z","kind":"validator_result","validator":"VAL-1","passed":["REQ-001.a","REQ-001.b","REQ-002.a","REQ-002.b"],"failed":["REQ-002.c"],"log":"logs/VAL-1-3.txt"}
-{"ts":"2026-12-05T10:15:50Z","kind":"budget_hit","limit":"loops","agent":"AG-1"}
-{"ts":"2026-12-05T10:15:51Z","kind":"run_finished","result":"budget"}
+{"ts": "2026-12-05T10:00:00Z", "kind": "run_started"}
+{"ts": "2026-12-05T10:00:02Z", "kind": "agent_started", "agent": "AG-1", "loop": 1}
+{"ts": "2026-12-05T10:00:02Z", "kind": "agent_started", "agent": "AG-2", "loop": 1}
+{"ts": "2026-12-05T10:03:40Z", "kind": "agent_finished", "agent": "AG-2", "loop": 1, "tokens": 21000}
+{"ts": "2026-12-05T10:03:41Z", "kind": "validator_started", "validator": "VAL-2"}
+{"ts": "2026-12-05T10:04:05Z", "kind": "validator_result", "validator": "VAL-2", "passed": ["REQ-003.a"], "failed": [], "log": "logs/VAL-2-1.txt"}
+{"ts": "2026-12-05T10:07:12Z", "kind": "agent_finished", "agent": "AG-1", "loop": 1, "tokens": 88000}
+{"ts": "2026-12-05T10:07:13Z", "kind": "validator_started", "validator": "VAL-1"}
+{"ts": "2026-12-05T10:08:01Z", "kind": "validator_result", "validator": "VAL-1", "passed": ["REQ-001.a", "REQ-001.b", "REQ-002.a"], "failed": ["REQ-002.b", "REQ-002.c"], "log": "logs/VAL-1-1.txt"}
+{"ts": "2026-12-05T10:08:01Z", "kind": "flag_opened", "flag": "FLAG-0001"}
+{"ts": "2026-12-05T10:08:01Z", "kind": "flag_opened", "flag": "FLAG-0002"}
+{"ts": "2026-12-05T10:08:02Z", "kind": "loop", "agent": "AG-1", "loop": 2, "reason": ["FLAG-0001", "FLAG-0002"]}
+{"ts": "2026-12-05T10:08:02Z", "kind": "agent_started", "agent": "AG-1", "loop": 2}
+{"ts": "2026-12-05T10:11:30Z", "kind": "agent_finished", "agent": "AG-1", "loop": 2, "tokens": 52000}
+{"ts": "2026-12-05T10:11:30Z", "kind": "validator_started", "validator": "VAL-1"}
+{"ts": "2026-12-05T10:12:20Z", "kind": "validator_result", "validator": "VAL-1", "passed": ["REQ-001.a", "REQ-001.b", "REQ-002.a", "REQ-002.b"], "failed": ["REQ-002.c"], "log": "logs/VAL-1-2.txt"}
+{"ts": "2026-12-05T10:12:20Z", "kind": "flag_resolved", "flag": "FLAG-0001"}
+{"ts": "2026-12-05T10:12:21Z", "kind": "loop", "agent": "AG-1", "loop": 3, "reason": ["FLAG-0002"]}
+{"ts": "2026-12-05T10:12:21Z", "kind": "agent_started", "agent": "AG-1", "loop": 3}
+{"ts": "2026-12-05T10:15:02Z", "kind": "agent_finished", "agent": "AG-1", "loop": 3, "tokens": 47000}
+{"ts": "2026-12-05T10:15:02Z", "kind": "validator_started", "validator": "VAL-1"}
+{"ts": "2026-12-05T10:15:50Z", "kind": "validator_result", "validator": "VAL-1", "passed": ["REQ-001.a", "REQ-001.b", "REQ-002.a", "REQ-002.b"], "failed": ["REQ-002.c"], "log": "logs/VAL-1-3.txt"}
+{"ts": "2026-12-05T10:15:50Z", "kind": "budget_hit", "limit": "loops", "agent": "AG-1"}
+{"ts": "2026-12-05T10:15:51Z", "kind": "run_finished", "result": "budget"}

@@ -1,0 +1,27 @@
+id: DEC-003
+title: How should the forecast strip behave on small screens?
+stage: prerequisites
+context: |
+  Five cards don't fit side by side at 375 px. This decides REQ-005.b
+  and how much CSS the user has to learn now.
+options:
+  - key: A
+    name: Horizontal scroll
+    summary: Cards stay in one row; the strip scrolls sideways
+    pros: [Simple CSS, Same look on all screens]
+    cons: [Some days hidden until scrolled]
+    effort: S
+  - key: B
+    name: Wrap to two rows
+    summary: Cards wrap into 3 + 2
+    pros: [All days visible]
+    cons: [Uneven grid, Taller page]
+    effort: S
+  - key: C
+    name: Vertical list on phones
+    summary: Media query switches to a list under 600 px
+    pros: [Most readable, Teaches media queries]
+    cons: [Two layouts to test]
+    effort: M
+status: open
+date: 2026-12-05

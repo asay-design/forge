@@ -1,0 +1,22 @@
+id: REQ-004
+title: 5-day forecast strip
+description: |
+  Below the current weather, show the next five days with min/max
+  temperature and a condition icon for each day.
+acceptance:
+  - { id: REQ-004.a, text: "Five day cards are shown after a successful search", check: test }
+  - { id: REQ-004.b, text: "Each card shows weekday, min and max in °C, and an icon", check: test }
+priority: must
+status: reviewed
+version: V-02
+depends_on: [REQ-001]
+touches: ["src/forecast/**", "src/api/client.*"]
+review:
+  - date: 2026-12-05
+    kind: question
+    note: "Should 'day 1' be today or tomorrow?"
+    resolution: null
+  - date: 2026-12-05
+    kind: risk
+    note: "Touches src/api/client like REQ-001; V-01 agents own that file."
+    resolution: null

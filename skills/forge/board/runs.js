@@ -1,0 +1,150 @@
+/* Forge board — runs: live progress, loops, validators, flags, events, prompts. */
+'use strict';
+
+function runsOfVersion() { return D().runs.filter((r) => r.version === UI.version); }
+
+function wantedRun() {
+  if (UI.view === 'runs') {
+    const runs = runsOfVersion();
+    if (!UI.run || !D().runs.find((r) => r.id === UI.run)) UI.run = runs[0]?.id || null;
+    return UI.run;
+  }
+  if (UI.view === 'pipeline' && typeof overlayRun === 'function') return overlayRun()?.id || null;
+  return null;
+}
+
+async function refreshRunDetail(force) {
+  if (!S.data) return;
+  const id = wantedRun();
+  if (!id) { UI.runDetail = null; return; }
+  if (!force && UI.runDetail?.meta.id === id && UI.runDetailTag === S.etag) return;
+  try {
+    const r = await fetch('/api/run/' + id);
+    if (r.ok) { UI.runDetail = await r.json(); UI.runDetailTag = S.etag; }
+  } catch (e) { /* offline: keep the last detail */ }
+  if (!force) requestRender();
+}
+
+const EVENT_TEXT = {
+  run_started: (e) => ['▶', 'active', `Run started (${e.pipeline || ''})`],
+  run_finished: (e) => [e.result === 'pass' ? '✓' : '✕', RUN_STATE[e.result] || 'idle', `Run finished: ${e.result}`],
+  agent_started: (e) => ['●', 'active', `${e.agent} started loop ${e.loop}`],
+  agent_finished: (e) => ['◼', 'idle', `${e.agent} finished loop ${e.loop}${e.tokens ? ` · ${tok(e.tokens)} tokens` : ''}`],
+  validator_started: (e) => ['⧗', 'active', `${e.validator} running checks`],
+  validator_result: (e) => [(e.failed || []).length ? '✕' : '✓', (e.failed || []).length ? 'fail' : 'pass',
+    `${e.validator}: ${(e.passed || []).length} passed, ${(e.failed || []).length} failed${(e.failed || []).length ? ' — ' + e.failed.join(', ') : ''}`],
+  flag_opened: (e) => ['⚑', 'fail', `${e.flag} opened`],
+  flag_resolved: (e) => ['✓', 'pass', `${e.flag} resolved`],
+  flag_carried: (e) => ['↻', 'warn', `${e.flag} still failing from an earlier run`],
+  loop: (e) => ['↻', 'warn', `${e.agent} goes to loop ${e.loop} to fix ${(e.reason || []).join(', ')}`],
+  budget_hit: (e) => ['■', 'fail', `${e.agent || 'Run'} hit the ${e.limit} budget`],
+  warning: (e) => ['!', 'warn', e.message || 'warning'],
+};
+
+function viewRuns() {
+  const runs = runsOfVersion();
+  wantedRun();
+  if (!runs.length) {
+    return h('div', null, h('div', { class: 'toolbar' }, h('h1', null, 'Runs')),
+      h('div', { class: 'empty' }, `No runs for ${UI.version} yet. Design a pipeline, then start a run from the Pipeline view.`));
+  }
+  const detail = UI.runDetail && UI.runDetail.meta.id === UI.run ? UI.runDetail : null;
+  if (!detail) refreshRunDetail();
+  return h('div', null,
+    h('div', { class: 'toolbar' }, h('h1', { class: 'grow' }, 'Runs'), h('span', { class: 'small muted' }, `${runs.length} run(s) in ${UI.version}`)),
+    h('div', { class: 'runs' },
+      h('div', { class: 'runlist' }, runs.map((r) => h('div', { class: 'ri' + (r.id === UI.run ? ' on' : ''), onclick: () => { UI.run = r.id; UI.runDetail = null; refreshRunDetail(true).then(render); } },
+        h('div', { class: 'row' }, h('b', { class: 'mono grow' }, r.id), chip(RUN_STATE[r.result] || 'idle', r.result, r.result === 'running' ? 'pulse' : '')),
+        h('div', { class: 'small muted' }, `${r.pipeline} · ${rel(r.started)}`),
+        h('div', { class: 'small ink2' }, r.result === 'running' ? [h('span', { 'data-since': r.started }), ' · in progress'] : [dur(r.duration_s), ' · ', tok(r.tokens?.total), ' tokens'])))),
+      detail ? runDetail(detail) : h('div', { class: 'empty' }, 'Loading run…')));
+}
+
+function analyse(detail) {
+  const pipe = detail.pipeline; const ev = detail.events;
+  const maxOf = (a) => a.max_loops || pipe.budget?.max_loops || D().config.budget?.max_loops || 3;
+  const feeds = {}; (pipe.validators || []).forEach((v) => { feeds[v.id] = (v.feeds || [])[0]; });
+  const agents = {}; const cur = {};
+  for (const a of pipe.agents || []) agents[a.id] = { spec: a, max: maxOf(a), cells: [], tokens: 0 };
+  for (const e of ev) {
+    const A = agents[e.agent];
+    if (e.kind === 'agent_started' && A) { cur[e.agent] = e.loop; A.cells[e.loop - 1] = { state: 'active', phase: 'building', results: [], started: e.ts }; }
+    if (e.kind === 'agent_finished' && A) { const c = A.cells[e.loop - 1]; if (c) { c.phase = 'validating'; c.tokens = e.tokens; c.ended = e.ts; } A.tokens += e.tokens || 0; }
+    if (e.kind === 'validator_result') {
+      const a = feeds[e.validator]; const c = agents[a]?.cells[(cur[a] || 1) - 1];
+      if (c) { c.results.push(e); c.state = (e.failed || []).length ? 'fail' : 'pass'; c.phase = c.state === 'pass' ? 'passed' : 'failed'; }
+    }
+  }
+  return agents;
+}
+
+function runDetail(detail) {
+  const m = detail.meta; const running = m.result === 'running';
+  const agents = analyse(detail);
+  const runFlags = D().flags.filter((f) => f.history.some((e) => e.run === m.id));
+  const loopsUsed = Object.values(agents).reduce((s, a) => s + a.cells.length, 0);
+  const totalTok = running ? Object.values(agents).reduce((s, a) => s + a.tokens, 0) : m.tokens?.total;
+  const maxTok = Math.max(1, ...Object.values(agents).map((a) => a.tokens));
+  const openNow = runFlags.filter((f) => f.status === 'open');
+
+  return h('div', { class: 'col', style: { gap: '14px' } },
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { class: 'mono' }, m.id), chip(RUN_STATE[m.result] || 'idle', running ? 'running' : m.result, running ? 'pulse' : ''),
+        h('span', { class: 'grow' }), h('span', { class: 'small muted' }, `${m.pipeline} · ${new Date(m.started).toLocaleString()}`)),
+      h('div', { class: 'kv', style: { marginTop: '12px' } },
+        tile('Duration', running ? h('span', { 'data-since': m.started }, '') : dur(m.duration_s)),
+        tile('Tokens', tok(totalTok), m.tokens?.by_model ? Object.entries(m.tokens.by_model).map(([k, v]) => `${k} ${tok(v)}`).join(' · ') : null),
+        tile('Loops', loopsUsed, `${Object.keys(agents).length} agent(s)`),
+        tile('Flags', `${openNow.length} open`, `${runFlags.length} raised or carried`),
+        tile('Reproducibility', h('span', { class: 'mono', style: { fontSize: '13px' } }, (m.pipeline_hash || '').replace('sha256:', '').slice(0, 10)),
+          `base ${(m.commits?.base || '–').slice(0, 7)}`))),
+
+    h('div', { class: 'card' },
+      h('div', { class: 'section-title' }, h('h2', { class: 'grow' }, 'Progress by agent'), h('span', { class: 'small muted' }, 'each box is one build → check loop')),
+      h('div', { class: 'lanes' }, Object.values(agents).map((a) => h('div', { class: 'lane' },
+        h('div', null, h('div', null, h('b', { class: 'mono' }, a.spec.id), ' ', a.spec.name), h('div', { class: 'small muted' }, `${a.spec.model} · ${a.spec.effort} · ${(a.spec.requirements || []).join(', ')}`)),
+        h('div', { class: 'cells' }, Array.from({ length: a.max }, (_, i) => {
+          const c = a.cells[i];
+          if (!c) return h('div', { class: 'cell idle' }, h('div', { class: 'l' }, `LOOP ${i + 1}`), 'not needed' );
+          const st = c.state === 'active' && !running ? 'idle' : c.state;
+          const failed = c.results.flatMap((r) => r.failed || []);
+          return h('div', { class: `cell ${st}` + (st === 'active' ? ' pulse' : ''), title: failed.length ? 'Failed: ' + failed.join(', ') : '' },
+            h('div', { class: 'l' }, `LOOP ${i + 1}`),
+            h('div', null, st === 'active' ? c.phase + '…' : st === 'pass' ? '✓ passed' : st === 'fail' ? `✕ ${failed.length} failed` : c.phase),
+            h('div', { class: 'small muted' }, c.tokens ? tok(c.tokens) + ' tok' : ''));
+        })),
+        h('div', { style: { textAlign: 'right' } }, a.cells.length ? chip(a.cells[a.cells.length - 1].state === 'pass' ? 'pass' : a.cells[a.cells.length - 1].state === 'active' && running ? 'active' : 'fail',
+          a.cells[a.cells.length - 1].state === 'pass' ? 'done' : a.cells[a.cells.length - 1].state === 'active' && running ? 'working' : a.cells.length >= a.max ? 'budget' : 'failing') : chip('idle', 'waiting'))))),
+      Object.values(agents).some((a) => a.tokens) ? [
+        h('div', { class: 'subhead' }, 'Tokens by agent'),
+        Object.values(agents).map((a) => h('div', { class: 'hbar', title: `${a.spec.id}: ${a.tokens.toLocaleString()} tokens` },
+          h('span', { class: 'mono' }, `${a.spec.id} · ${a.spec.model}`),
+          h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${(a.tokens / maxTok) * 100}%` } })),
+          h('span', { style: { textAlign: 'right' } }, tok(a.tokens))))] : null),
+
+    runFlags.length ? h('div', { class: 'card', style: { padding: '0' } },
+      h('div', { style: { padding: '14px 16px 0' } }, h('h2', null, 'Flags in this run')),
+      h('table', { class: 't' }, h('tr', null, h('th', null, 'Flag'), h('th', null, 'Now'), h('th', null, 'Criterion'), h('th', null, 'Why'), h('th', null, 'Agent')),
+        runFlags.map((f) => h('tr', null, h('td', { class: 'mono' }, f.id), h('td', null, chip(FLAG_STATE[f.status] || 'idle', f.status)),
+          h('td', { class: 'mono' }, f.criterion), h('td', null, f.summary), h('td', { class: 'mono' }, f.agent))))) : null,
+
+    h('div', { style: { display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '14px' } },
+      h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Event log'), running ? chip('active', 'live', 'pulse') : null),
+        h('div', { class: 'log', style: { marginTop: '8px' } }, [...detail.events].reverse().map((e) => {
+          const [icon, st, text] = (EVENT_TEXT[e.kind] || ((x) => ['•', 'idle', x.kind]))(e);
+          return h('div', { class: 'e' }, h('span', { class: 'muted mono', style: { fontSize: '11.5px' } }, clock(e.ts)),
+            h('span', { style: { color: `var(--${st === 'pass' ? 'good-ink' : st === 'fail' ? 'bad-ink' : st === 'warn' ? 'warn-ink' : st === 'active' ? 'accent' : 'muted'})`, textAlign: 'center' } }, icon),
+            h('span', null, text));
+        }))),
+      h('div', { class: 'card' }, h('h2', null, 'Prompts sent'),
+        h('p', { class: 'small muted', style: { margin: '4px 0 8px' } }, 'The exact text each block received — rerunnable and reviewable.'),
+        detail.prompts.length ? h('div', { class: 'col', style: { gap: '4px' } }, detail.prompts.map((name) => h('button', { class: 'btn sm ghost', style: { justifyContent: 'flex-start' },
+          onclick: async () => { const t = await getText(`/api/run/${m.id}/prompts/${name}`); modal(`${m.id} · ${name}`, h('pre', { class: 'prompt' }, t)); } }, '▤ ', h('span', { class: 'mono' }, name))))
+          : h('div', { class: 'small muted' }, 'No prompts recorded for this run.'),
+        h('div', { class: 'subhead' }, 'Models used'),
+        h('div', { class: 'col', style: { gap: '2px' } }, Object.entries(m.models || {}).map(([k, v]) => h('div', { class: 'small' }, h('span', { class: 'mono' }, k), h('span', { class: 'muted' }, ` → ${v}`)))))));
+}
+
+function tile(k, v, s) {
+  return h('div', { class: 'tile', style: { padding: '10px 12px' } }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null);
+}

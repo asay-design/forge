@@ -347,6 +347,9 @@ def check_pipeline(rep, pid):
     if not tests_globs:
         rep.warn("no validator lists `tests` globs, so test protection can't be checked")
 
+    free = [a for a, ag in agents.items() if ag.get("role", "build") == "build" and not ag.get("owns")]
+    rep.need(not free, "every builder has a list of files it may change"
+             + (f" ({', '.join(free)} may change any file)" if free else ""), level="warn")
     fed = {a for x in vals.values() for a in x.get("feeds") or []}
     lonely = [a for a, ag in agents.items() if a not in fed and ag.get("role", "build") == "build"]
     rep.need(not lonely, "every builder is fed by a validator"
@@ -434,11 +437,11 @@ def human_tok(t):
     return "–" if t is None else (f"{t / 1000:.0f}k" if t >= 1000 else str(t))
 
 
-def cmd_status(a):
-    need_ledger()
+def status_info(vid=None):
+    """Everything the status card and the board's overview need, for one version."""
     cfg = config()
     versions, reqs, decs = entities("versions"), requirements(), entities("decisions")
-    vid = cfg.get("current_version")
+    vid = vid or cfg.get("current_version")
     v = versions.get(vid, {})
     n, stage = stage_of(v, decs)
     vreqs = [reqs[r] for r in v.get("requirements") or [] if r in reqs]
@@ -447,11 +450,19 @@ def cmd_status(a):
         st = r.get("status")
         count["pass" if st == "passing" else "fail" if st == "failing"
               else "active" if st in ("building", "approved") else "idle"] += 1
-    open_decs = [d for d, x in decs.items() if x.get("status") == "open"]
+    linked = {d for x in versions.values() for d in x.get("decisions") or []}
+    open_decs = [d for d, x in decs.items() if x.get("status") == "open"
+                 and (d in (v.get("decisions") or []) or d not in linked)]
     unresolved = [rid for rid, r in reqs.items() if r.get("version") == vid
                   and any(not rv.get("resolution") for rv in r.get("review") or [])]
-    flags = open_flags()
-    run = latest_run()
+    vcrit = {c["id"] for r in vreqs for c in r.get("acceptance") or []}
+    flags = {k: x for k, x in open_flags().items() if x.get("criterion") in vcrit}
+    run_meta = None
+    for rdir in sorted(glob.glob(p("runs", "RUN-*")), reverse=True):
+        ry = os.path.join(rdir, "run.yaml")
+        if os.path.exists(ry) and load_yaml(ry).get("version") == vid:
+            run_meta = load_yaml(ry)
+            break
 
     nxt = "nothing waiting on you"
     if n == 0 and not profile():
@@ -464,27 +475,42 @@ def cmd_status(a):
         nxt = "write, review and approve requirements, then freeze " + vid
     elif n == 2:
         nxt = "design the pipeline and run pre-flight checks"
+    elif run_meta and run_meta.get("result") == "running":
+        nxt = f"{run} is running"
     elif flags:
         nxt = f"decide what to do with {len(flags)} open flag(s)"
+    elif v.get("status") == "validating" and run_meta and run_meta.get("result") == "pass":
+        nxt = f"review the work on the agent branches, then release {vid}"
+    elif v.get("status") == "released":
+        nxt = f"{vid} is released; plan the next version"
+    return {"project": cfg.get("project"), "version": vid, "version_name": v.get("name"),
+            "version_status": v.get("status"), "stage": n, "stage_name": stage, "req_count": count,
+            "req_total": len(vreqs), "decided": sum(1 for x in decs.values() if x.get("status") == "decided"),
+            "open_decisions": open_decs, "unresolved_reviews": unresolved,
+            "open_flags": [{"id": k, **x} for k, x in flags.items()], "last_run": run_meta, "next": nxt}
 
-    print(f"**FORGE** · {cfg.get('project')} · {vid} {v.get('name') or '(unnamed)'} ({v.get('status')})")
+
+def cmd_status(a):
+    need_ledger()
+    s = status_info()
+    c = s["req_count"]
+    print(f"**FORGE** · {s['project']} · {s['version']} {s['version_name'] or '(unnamed)'} ({s['version_status']})")
     print("```")
-    print(f"Stage  {n if n is not None else '-'} · {stage}")
-    print(f"REQ    {ICON['pass']} {count['pass']}  {ICON['fail']} {count['fail']}  "
-          f"{ICON['active']} {count['active']}  {ICON['idle']} {count['idle']}   (of {len(vreqs)})")
-    print(f"DEC    {sum(1 for x in decs.values() if x.get('status') == 'decided')} decided · {len(open_decs)} open")
-    fl = ", ".join(f"{k} {x.get('criterion')}" for k, x in list(flags.items())[:3])
-    print(f"FLAGS  {ICON['fail'] if flags else ICON['pass']} {len(flags)} open" + (f"  ({fl})" if fl else ""))
-    if run:
-        ry = p("runs", run, "run.yaml")
-        if os.path.exists(ry):
-            r = load_yaml(ry)
-            res = r.get("result")
-            icon = ICON["pass"] if res == "pass" else ICON["active"] if res == "running" else ICON["fail"]
-            tok = (r.get("tokens") or {}).get("total")
-            print(f"RUN    {run} {icon} {res} · {human_dur(r.get('duration_s'))} · {human_tok(tok)} tok")
+    print(f"Stage  {s['stage'] if s['stage'] is not None else '-'} · {s['stage_name']}")
+    print(f"REQ    {ICON['pass']} {c['pass']}  {ICON['fail']} {c['fail']}  "
+          f"{ICON['active']} {c['active']}  {ICON['idle']} {c['idle']}   (of {s['req_total']})")
+    print(f"DEC    {s['decided']} decided · {len(s['open_decisions'])} open")
+    fl = ", ".join(f"{x['id']} {x.get('criterion')}" for x in s["open_flags"][:3])
+    print(f"FLAGS  {ICON['fail'] if s['open_flags'] else ICON['pass']} {len(s['open_flags'])} open"
+          + (f"  ({fl})" if fl else ""))
+    r = s["last_run"]
+    if r:
+        res = r.get("result")
+        icon = ICON["pass"] if res == "pass" else ICON["active"] if res == "running" else ICON["fail"]
+        tok = (r.get("tokens") or {}).get("total")
+        print(f"RUN    {r['id']} {icon} {res} · {human_dur(r.get('duration_s'))} · {human_tok(tok)} tok")
     print("```")
-    print(f"**Next:** {nxt}")
+    print(f"**Next:** {s['next']}")
 
 
 # ---------------------------------------------------------------- runs
@@ -830,6 +856,13 @@ def cmd_run_finish(a):
         print("\nBranches: " + ", ".join(f"`{b}`" for b in branches))
 
 
+def cmd_board(a):
+    need_ledger()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import board_server
+    board_server.serve(a.port, demo=a.demo)
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(prog="forge.py", description=__doc__.splitlines()[0])
@@ -847,6 +880,10 @@ def main():
     s.set_defaults(fn=cmd_event)
     s = sub.add_parser("validator-result"); s.add_argument("run"); s.add_argument("validator")
     s.add_argument("file"); s.set_defaults(fn=cmd_validator_result)
+    s = sub.add_parser("board", help="open the visual board")
+    s.add_argument("--port", type=int, default=7777)
+    s.add_argument("--demo", action="store_true", help="enable the run simulator button")
+    s.set_defaults(fn=cmd_board)
     a = ap.parse_args()
     a.fn(a)
 

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "forge-board-demo",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["tools/demo.sh", "7777"],
+      "port": 7777
+    }
+  ]
+}

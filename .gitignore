@@ -1,0 +1,4 @@
+.demo/
+.forge-worktrees/
+__pycache__/
+*.pyc
