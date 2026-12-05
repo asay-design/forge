@@ -38,6 +38,9 @@ const UI = {
   flagFilter: 'open', flagSearch: '', flagOpen: null,
   run: null, runDetail: null, runDetailTag: null,
   pendingRender: false, dragging: false,
+  focus: null,
+  scrolls: {},              // scroll position per data-scroll-key              // id to scroll to and highlight after the next render
+  discDraft: {},            // unsent discussion text per entity
 };
 
 const VIEWS = [
@@ -137,6 +140,7 @@ function modal(title, body, actions) {
       h('div', { class: 'mb' }, body),
       actions ? h('div', { class: 'mf' }, actions(close)) : null));
   document.body.appendChild(back);
+  linkify(back);
   const first = back.querySelector('input, textarea, select');
   if (first) first.focus();
   return close;
@@ -158,6 +162,14 @@ function boot() {
     h('nav', { class: 'nav', id: 'nav' }),
     h('main', { id: 'main' }, h('div', { class: 'empty' }, 'Loading the ledger…')));
   window.addEventListener('hashchange', () => { UI.view = location.hash.slice(1) || 'overview'; render(); });
+  // capture phase: an ID link inside a clickable row opens the ID, not the row
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest?.('a.idlink');
+    if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    document.querySelector('.modal-back')?.remove();
+    goto(a.dataset.goto);
+  }, true);
   document.addEventListener('focusout', () => setTimeout(() => { if (UI.pendingRender && !editing()) render(); }, 0));
   poll();
   setInterval(poll, 1500);
@@ -180,12 +192,84 @@ function render() {
   renderTop(); renderNav();
   const main = $('#main');
   const scroll = main.scrollTop;
+  // inner scroll areas (the pipeline canvas, logs) keep their position across redraws and view changes
+  main.querySelectorAll('[data-scroll-key]').forEach((el) => { UI.scrolls[el.dataset.scrollKey] = [el.scrollLeft, el.scrollTop]; });
   main.className = UI.view === 'pipeline' ? 'full' : '';
   main.replaceChildren();
   const fn = { overview: viewOverview, requirements: viewRequirements, decisions: viewDecisions,
     pipeline: viewPipeline, runs: viewRuns, flags: viewFlags }[UI.view] || viewOverview;
   main.append(fn());
   main.scrollTop = scroll;
+  main.querySelectorAll('[data-scroll-key]').forEach((el) => { const v = UI.scrolls[el.dataset.scrollKey]; if (v) [el.scrollLeft, el.scrollTop] = v; });
+  linkify(main); linkify($('#top'));
+  if (UI.focus) {
+    const el = main.querySelector(`[data-id="${UI.focus}"]`);
+    if (el) { UI.focus = null; el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
+  }
+}
+
+// ---------------------------------------------------------------- links between entities
+const ID_RE = /\b(RUN-\d{4}|FLAG-\d{3,}|REQ-\d{3}(?:\.[a-z])?|DEC-\d{3}|PIPE-V\d+(?:-\d+)?|V-\d{2})\b/g;
+const NO_LINK = 'a, button, input, textarea, select, option, pre, code, .block, .nolink, .chip.req, .modal .mh';
+
+function linkify(root) {
+  if (!root || !S.data) return;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (ID_RE.lastIndex = 0, ID_RE.test(n.nodeValue) && !n.parentElement.closest(NO_LINK)
+      ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
+  const nodes = []; while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const n of nodes) {
+    const frag = document.createDocumentFragment(); let last = 0; const txt = n.nodeValue;
+    txt.replace(ID_RE, (m, id, at) => {
+      frag.append(txt.slice(last, at));
+      frag.append(exists(id) ? h('a', { class: 'idlink', href: '#', 'data-goto': id, title: `Open ${id}` }, id) : id);
+      last = at + m.length;
+    });
+    frag.append(txt.slice(last));
+    n.replaceWith(frag);
+  }
+}
+
+function exists(id) {
+  const d = D(); const base = id.split('.')[0];
+  if (id.startsWith('RUN-')) return d.runs.some((r) => r.id === id);
+  if (id.startsWith('FLAG-')) return d.flags.some((f) => f.id === id);
+  if (id.startsWith('REQ-')) return !!d.requirements[base];
+  if (id.startsWith('DEC-')) return !!d.decisions[id];
+  if (id.startsWith('PIPE-')) return !!d.pipelines[id];
+  return !!d.versions[id];
+}
+
+function versionOfDecision(id) {
+  return Object.values(D().versions).find((v) => (v.decisions || []).includes(id))?.id;
+}
+
+// Open any entity by id, switching to its version first.
+function goto(id) {
+  const d = D(); let view, ver, focus = id;
+  if (id.startsWith('RUN-')) {
+    const r = d.runs.find((x) => x.id === id); ver = r?.version; view = 'runs';
+    UI.run = id; UI.runDetail = null;
+  } else if (id.startsWith('FLAG-')) {
+    const f = d.flags.find((x) => x.id === id); view = 'flags';
+    ver = d.requirements[(f?.criterion || '').split('.')[0]]?.version;
+    UI.flagFilter = f?.status === 'open' ? 'open' : 'all'; UI.flagSearch = ''; UI.flagOpen = id;
+  } else if (id.startsWith('REQ-')) {
+    focus = id.split('.')[0]; ver = d.requirements[focus]?.version; view = 'requirements';
+    UI.open.add(focus); UI.reqFilter = 'all'; UI.reqSearch = '';
+  } else if (id.startsWith('DEC-')) {
+    view = 'decisions'; ver = versionOfDecision(id);
+  } else if (id.startsWith('PIPE-')) {
+    view = 'pipeline'; ver = d.pipelines[id]?.doc.version;
+  } else { view = 'overview'; ver = id; focus = null; }
+  if (ver && ver !== UI.version && d.versions[ver]) { UI.version = ver; localStorage.setItem('forge.version', ver); }
+  if (view === 'pipeline' && P.id !== id) {
+    if (P.dirty && !confirm('Discard unsaved pipeline changes?')) return;
+    loadDraft(id);
+  }
+  UI.focus = focus;
+  if ((location.hash.slice(1) || 'overview') === view) { render(); if (view === 'runs') refreshRunDetail(true).then(render); }
+  else location.hash = view;
 }
 
 function renderLive() {

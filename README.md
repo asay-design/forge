@@ -17,6 +17,34 @@ tools/demo.sh
 
 Open http://127.0.0.1:7777. It runs on a throwaway copy of `examples/weather-app` in `.demo/`, with a **Simulate run** button so you can watch a run without calling any model.
 
+On the board:
+- Every ID (`RUN-…`, `FLAG-…`, `REQ-…`, `DEC-…`, `PIPE-…`, `V-…`) is a link to that item, in its version.
+- Each requirement and decision has a **Discussion with Claude**, kept in `.forge/discussions/`.
+- The overview shows **tokens per run and per version**, against an optional version budget.
+- The pipeline canvas scrolls. Drag empty space to pan.
+
+## Use the skill in any Claude Code session
+
+Forge is a Claude Code skill (plus a plugin manifest). To make it available in every project, link it into your personal skills folder once:
+
+```bash
+mkdir -p ~/.claude/skills && ln -s path/to/forge/skills/forge ~/.claude/skills/forge
+```
+
+New sessions (terminal or the desktop app's Code tab) then pick it up when you mention Forge, requirements or a `.forge/` folder. You can also call it by name: `/forge`. The link means edits in this repo apply straight away. Regular claude.ai chats can't run it: it needs a local folder and Python.
+
+### Instant replies in board discussions (optional)
+
+By default, Claude answers board discussions in your session: say `Forge: answer discussions`. To get replies right inside the board, the board needs a `claude` command that is logged in:
+
+```yaml
+# .forge/forge.yaml
+discuss:
+  cli: claude        # or a full path; FORGE_CLAUDE_CLI overrides it
+  model: sonnet
+  effort: low
+```
+
 ## Use it on a project
 
 ```bash

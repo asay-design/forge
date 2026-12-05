@@ -1,0 +1,2 @@
+{"ts": "2026-12-04T18:20:00Z", "by": "user", "kind": "message", "text": "Do we need hourly data here, or is daily min/max enough for V-02?"}
+{"ts": "2026-12-04T18:24:00Z", "by": "claude", "kind": "message", "model": "sonnet", "tokens": 3400, "text": "Two ways to scope it:\n\n- **Daily only**: one row per day, matches the free API tier, 2 criteria to test.\n- **Daily + hourly drill-down**: richer, but a second view, a new error state and ~2× the tests.\n\nWhat do your users open the app for: a glance before leaving, or planning the day hour by hour?"}

@@ -272,6 +272,16 @@ def check_ledger(rep):
                 rep.err(f"{w}: decided without the user's rationale")
         if d.get("recommendation") and not cfg.get("peer", {}).get("recommend"):
             rep.warn(f"{w}: has a recommendation but peer.recommend is false")
+    for vid, v in versions.items():
+        b = v.get("budget")
+        if b is not None and (not isinstance(b, dict) or not isinstance(b.get("max_tokens"), (int, type(None)))):
+            rep.err(f"{vid}: budget must be {{max_tokens: <integer>}}")
+    for eid, thread in discussions().items():
+        if eid not in reqs and eid not in decs:
+            rep.warn(f"discussions/{eid}.jsonl: {eid} has no file")
+        for i, m in enumerate(thread):
+            if m.get("by") not in ("user", "claude") or not m.get("text"):
+                rep.err(f"discussions/{eid}.jsonl line {i + 1}: needs by (user|claude) and text")
     if not rep.errors:
         rep.ok(f"ledger: {len(versions)} versions · {len(reqs)} requirements · {len(decs)} decisions")
 
@@ -437,6 +447,108 @@ def human_tok(t):
     return "–" if t is None else (f"{t / 1000:.0f}k" if t >= 1000 else str(t))
 
 
+# ---------------------------------------------------------------- discussions
+DISCUSSABLE = ("REQ-", "DEC-")
+
+
+def discussion(eid):
+    return read_jsonl(p("discussions", eid + ".jsonl"))
+
+
+def discussions():
+    out = {}
+    for f in sorted(glob.glob(p("discussions", "*.jsonl"))):
+        out[os.path.basename(f)[:-6]] = read_jsonl(f)
+    return out
+
+
+def waiting_for_claude(threads=None):
+    """Threads whose last message is the user's: Claude owes an answer."""
+    threads = discussions() if threads is None else threads
+    return sorted(k for k, t in threads.items() if t and t[-1].get("by") == "user" and t[-1].get("kind") != "settled")
+
+
+def entity_version(eid):
+    if eid.startswith("REQ-"):
+        return requirements().get(eid, {}).get("version")
+    for vid, v in entities("versions").items():
+        if eid in (v.get("decisions") or []):
+            return vid
+    return None
+
+
+def add_message(eid, by, text, kind="message", model=None, tokens=None):
+    if not eid.startswith(DISCUSSABLE):
+        die("only requirements (REQ-…) and decisions (DEC-…) have discussions")
+    known = requirements() if eid.startswith("REQ-") else entities("decisions")
+    if eid not in known:
+        die(f"{eid} not found")
+    text = (text or "").strip()
+    if not text:
+        die("the message is empty")
+    if by not in ("user", "claude"):
+        die("by must be user or claude")
+    msg = {"ts": now(), "by": by, "kind": kind, "text": text}
+    if model:
+        msg["model"] = model
+    if tokens:
+        msg["tokens"] = int(tokens)
+    os.makedirs(p("discussions"), exist_ok=True)
+    append_jsonl(p("discussions", eid + ".jsonl"), msg)
+    return msg
+
+
+def cmd_discuss(a):
+    need_ledger()
+    if not a.id:
+        waiting = waiting_for_claude()
+        print("Waiting for Claude: " + (", ".join(waiting) if waiting else "none"))
+        return
+    if a.text is not None:
+        text = sys.stdin.read() if a.text == "-" else a.text
+        add_message(a.id, a.by, text, "settled" if a.settle else "message", a.model, a.tokens)
+        print(f"{a.id}: message from {a.by} recorded")
+        return
+    thread = discussion(a.id)
+    if not thread:
+        print(f"{a.id}: no discussion yet")
+    for m in thread:
+        who = "You" if m["by"] == "user" else "Claude"
+        tag = " (settled)" if m.get("kind") == "settled" else ""
+        print(f"--- {who}{tag} · {m['ts']}")
+        print(m["text"])
+
+
+def token_usage(vid):
+    """Tokens spent on a version: each run, plus discussion replies on its requirements and decisions."""
+    runs = []
+    for rdir in sorted(glob.glob(p("runs", "RUN-*"))):
+        ry = os.path.join(rdir, "run.yaml")
+        if not os.path.exists(ry):
+            continue
+        r = load_yaml(ry)
+        if r.get("version") != vid:
+            continue
+        total = (r.get("tokens") or {}).get("total")
+        if total is None:  # still running: count what the agents reported so far
+            total = tokens_used(events(r["id"]))
+        runs.append({"id": r["id"], "result": r.get("result"), "started": r.get("started"),
+                     "tokens": total, "by_model": (r.get("tokens") or {}).get("by_model") or {}})
+    disc = 0
+    replies = 0
+    for eid, t in discussions().items():
+        if entity_version(eid) == vid:
+            for m in t:
+                if m.get("tokens"):
+                    disc += m["tokens"]
+                    replies += 1
+    v = entities("versions").get(vid, {})
+    budget = (v.get("budget") or {}).get("max_tokens")
+    total = sum(r["tokens"] or 0 for r in runs) + disc
+    return {"runs": runs, "discussion_tokens": disc, "discussion_replies": replies,
+            "total": total, "budget": budget}
+
+
 def status_info(vid=None):
     """Everything the status card and the board's overview need, for one version."""
     cfg = config()
@@ -464,6 +576,8 @@ def status_info(vid=None):
             run_meta = load_yaml(ry)
             break
 
+    vwaiting = [k for k in waiting_for_claude() if entity_version(k) == vid]
+    usage = token_usage(vid)
     nxt = "nothing waiting on you"
     if n == 0 and not profile():
         nxt = "answer the profile interview"
@@ -476,7 +590,7 @@ def status_info(vid=None):
     elif n == 2:
         nxt = "design the pipeline and run pre-flight checks"
     elif run_meta and run_meta.get("result") == "running":
-        nxt = f"{run} is running"
+        nxt = f"{run_meta['id']} is running"
     elif flags:
         nxt = f"decide what to do with {len(flags)} open flag(s)"
     elif v.get("status") == "validating" and run_meta and run_meta.get("result") == "pass":
@@ -487,7 +601,8 @@ def status_info(vid=None):
             "version_status": v.get("status"), "stage": n, "stage_name": stage, "req_count": count,
             "req_total": len(vreqs), "decided": sum(1 for x in decs.values() if x.get("status") == "decided"),
             "open_decisions": open_decs, "unresolved_reviews": unresolved,
-            "open_flags": [{"id": k, **x} for k, x in flags.items()], "last_run": run_meta, "next": nxt}
+            "open_flags": [{"id": k, **x} for k, x in flags.items()], "last_run": run_meta, "next": nxt,
+            "waiting_discussions": vwaiting, "usage": usage}
 
 
 def cmd_status(a):
@@ -509,7 +624,16 @@ def cmd_status(a):
         icon = ICON["pass"] if res == "pass" else ICON["active"] if res == "running" else ICON["fail"]
         tok = (r.get("tokens") or {}).get("total")
         print(f"RUN    {r['id']} {icon} {res} · {human_dur(r.get('duration_s'))} · {human_tok(tok)} tok")
+    u = s["usage"]
+    if u["total"] or u["budget"]:
+        cap = f" of {human_tok(u['budget'])} budget ({100 * u['total'] // u['budget']}%)" if u["budget"] else ""
+        print(f"TOKENS {human_tok(u['total'])}{cap} · {len(u['runs'])} run(s)"
+              + (f" + {human_tok(u['discussion_tokens'])} discussing" if u["discussion_tokens"] else ""))
     print("```")
+    waiting = waiting_for_claude()  # every version: the user may be discussing the next one
+    if waiting:
+        print(f"**Waiting for your answer, Claude:** {', '.join(waiting)} "
+              "(read with `forge.py discuss ID`)")
     print(f"**Next:** {s['next']}")
 
 
@@ -880,6 +1004,12 @@ def main():
     s.set_defaults(fn=cmd_event)
     s = sub.add_parser("validator-result"); s.add_argument("run"); s.add_argument("validator")
     s.add_argument("file"); s.set_defaults(fn=cmd_validator_result)
+    s = sub.add_parser("discuss", help="read or add to a discussion on a requirement or decision")
+    s.add_argument("id", nargs="?"); s.add_argument("--as", dest="by", default="claude", choices=("user", "claude"))
+    s.add_argument("--text", help="message to append ('-' reads stdin)")
+    s.add_argument("--settle", action="store_true", help="mark this message as the conclusion")
+    s.add_argument("--model"); s.add_argument("--tokens", type=int)
+    s.set_defaults(fn=cmd_discuss)
     s = sub.add_parser("board", help="open the visual board")
     s.add_argument("--port", type=int, default=7777)
     s.add_argument("--demo", action="store_true", help="enable the run simulator button")

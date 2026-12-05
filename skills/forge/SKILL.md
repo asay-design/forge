@@ -20,7 +20,8 @@ Read **only** the reference for the stage you are in. Field-level details live i
 
 1. Run `python3 <skill>/scripts/forge.py status` from the project root. No `.forge/` yet → offer `forge.py init` and start at stage 0.
 2. The status card tells you the current version, stage and what is waiting on the user. Continue from there; don't re-ask what the ledger already records.
-3. If the user asks for something from a later stage while an earlier gate is open (e.g. "just build it" with unapproved requirements), say which gate is open and what closing it takes. They can choose to skip it; record that choice as a decision.
+3. If it lists discussions **waiting for your answer**, answer them first (see *Discussions*), then carry on.
+4. If the user asks for something from a later stage while an earlier gate is open (e.g. "just build it" with unapproved requirements), say which gate is open and what closing it takes. They can choose to skip it; record that choice as a decision.
 
 ## How to behave as a peer
 
@@ -48,9 +49,19 @@ These rules are the point of Forge. Each one exists because the user wants to st
 | `event RUN KIND [k=v …]` | Append an event |
 | `validator-result RUN VAL-N FILE` | Record a validator's JSON result; opens and resolves flags |
 | `run finish RUN` | Compute `run.yaml` and update requirement statuses |
+| `discuss [ID] [--as user\|claude] [--text T\|-] [--settle]` | No ID: list threads waiting for Claude. ID only: print the thread. With `--text`: append a message |
 | `board [--port N]` | Open the visual board at `http://127.0.0.1:7777` (see below) |
 
 Requirements, decisions and versions are YAML you write directly with the Write tool, using IDs from `next-id`. Run `check` after writing them.
+
+## Discussions
+
+The user can debate any requirement or decision — from the board or in chat. Each thread is `.forge/discussions/<ID>.jsonl`, so the reasoning stays next to what it changed.
+
+- **Answering.** `forge.py discuss ID` to read the thread, then the entity's YAML (and code if it helps). Reply as a peer: trade-offs, 2–4 options with pros and cons, at most one question back, under 180 words. Record it with `forge.py discuss ID --text - --model <alias> --tokens <n>` (text on stdin; tokens when you know them, they count toward the version budget).
+- **"Forge: answer discussions"** (pasted from the board) means: answer every thread `forge.py discuss` lists as waiting.
+- **Debate in chat counts too.** When the user argues about a REQ or DEC in the conversation, append both sides to its thread (`--as user` for theirs) so the history isn't lost.
+- **Conclusions.** A `settled` message is the user's conclusion. Propose the concrete edits it implies (criteria, priority, a new option, a requirement for a later version) as a list, and apply only what they approve. Never edit the entity just because a debate leaned one way.
 
 ## The board
 
@@ -59,4 +70,6 @@ Requirements, decisions and versions are YAML you write directly with the Write 
 - Offer it when the user starts stage 1 or 2, and whenever they ask "where are we?". Run it in the background so the session stays free.
 - The user may change the ledger from the board between your turns: re-read files (or `forge.py status`) before acting, never rely on what you remember of them.
 - Runs are still yours to orchestrate. When the user pastes `Forge: run PIPE-…` from the board, follow stage 3.
+- The board can show replies instantly only when a logged-in `claude` CLI is found (`forge.yaml → discuss.cli`); otherwise threads wait for you.
+- A version may carry `budget.max_tokens`. Before starting a run, compare the version's spend (status card `TOKENS` line) with it and say so if the run could cross it.
 

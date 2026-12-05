@@ -76,7 +76,7 @@ function viewOverview() {
   return h('div', null,
     h('div', { class: 'hero' },
       h('div', { class: 'grow' },
-        h('div', { class: 'row' }, h('span', { class: 'mono muted' }, v.id), h('h1', null, v.name || 'Unnamed version')),
+        h('div', { class: 'row' }, h('span', { class: 'mono muted nolink' }, v.id), h('h1', null, v.name || 'Unnamed version')),
         h('div', { class: 'goal' }, v.goal || h('span', { class: 'muted' }, 'No goal yet — Claude asks for it in stage 0.')),
         (v.out_of_scope || []).length ? h('div', { class: 'row wrap', style: { marginTop: '10px' } },
           h('span', { class: 'small muted' }, 'Out of scope:'), v.out_of_scope.map((x) => h('span', { class: 'chip outline' }, x))) : null)),
@@ -109,6 +109,7 @@ function viewOverview() {
           h('div', { class: 's', style: { marginTop: '8px' } },
             last.result === 'running' ? h('span', { 'data-since': last.started }) : dur(last.duration_s), ' · ', tok(last.tokens?.total), ' tokens'),
         ] : h('div', { class: 's', style: { marginTop: '10px' } }, 'No runs yet'))),
+    budgetCard(),
     h('div', { class: 'section-title' }, h('h2', null, 'Recent activity')),
     feed.length ? h('div', { class: 'card feed' }, feed.slice(0, 10).map((f) =>
       h('div', { class: 'item' }, h('span', { class: 'when' }, rel(f.ts)),
@@ -164,12 +165,13 @@ function reqRow(r) {
   const canEdit = ['draft', 'reviewed', 'approved'].includes(r.status);
   const crit = new Map(openFlags().map((f) => [f.criterion, f]));
   const toggle = () => { open ? UI.open.delete(r.id) : UI.open.add(r.id); render(); };
-  return h('div', { class: 'req' + (open ? ' open' : '') },
+  return h('div', { class: 'req' + (open ? ' open' : ''), 'data-id': r.id },
     h('div', { class: 'head', onclick: toggle },
       h('span', { class: 'chev' }, '▸'),
-      h('span', { class: 'mono muted' }, r.id),
+      h('span', { class: 'mono muted nolink' }, r.id),
       h('span', { class: 'title grow', style: { textDecoration: r.status === 'dropped' ? 'line-through' : '' } }, r.title),
       unresolved ? h('span', { class: 'chip warn' }, `${unresolved} to resolve`) : null,
+      discChip(r.id),
       h('span', { class: 'chip outline' }, r.priority),
       h('span', { class: 'small muted' }, `${(r.acceptance || []).length} criteria`),
       chip(REQ_STATE[r.status] || 'idle', r.status)),
@@ -179,11 +181,12 @@ function reqRow(r) {
       (r.acceptance || []).length ? h('table', { class: 't' },
         h('tr', null, h('th', null, 'ID'), h('th', null, 'Criterion'), h('th', null, 'Check'), h('th', null, 'Now')),
         r.acceptance.map((c) => h('tr', null,
-          h('td', { class: 'mono' }, c.id), h('td', null, c.text), h('td', null, h('span', { class: 'chip outline' }, c.check)),
+          h('td', { class: 'mono nolink' }, c.id), h('td', null, c.text), h('td', null, h('span', { class: 'chip outline' }, c.check)),
           h('td', null, crit.get(c.id) ? chip('fail', crit.get(c.id).id) : r.status === 'passing' ? chip('pass', 'passing') : h('span', { class: 'muted' }, '—')))))
         : h('div', { class: 'muted small' }, 'None yet. Claude proposes them during review; you accept or edit.'),
       (r.touches || []).length ? [h('div', { class: 'subhead' }, 'Expected files'), h('div', { class: 'row wrap' }, r.touches.map((t) => h('span', { class: 'chip outline mono' }, t)))] : null,
       (r.review || []).length ? [h('div', { class: 'subhead' }, 'Peer review'), r.review.map((n, i) => reviewNote(r, n, i))] : null,
+      discussionPanel(r.id),
       h('div', { class: 'row', style: { marginTop: '14px' } },
         canEdit ? h('button', { class: 'btn sm', onclick: () => editRequirement(r) }, 'Edit') : null,
         ['draft', 'reviewed'].includes(r.status) ? h('button', { class: 'btn sm primary', disabled: unresolved > 0,
@@ -260,8 +263,8 @@ function viewDecisions() {
     h('div', { class: 'section-title' }, h('h2', null, 'Decided')),
     rest.length ? h('div', { class: 'card', style: { padding: 0 } }, h('table', { class: 't' },
       h('tr', null, h('th', null, 'ID'), h('th', null, 'Question'), h('th', null, 'Chosen'), h('th', null, 'Why (your words)'), h('th', null, 'Stage'), h('th', null, 'Date')),
-      rest.map((x) => h('tr', { class: 'click', onclick: () => modal(`${x.id} · ${x.title}`, decisionCard(x, true)) },
-        h('td', { class: 'mono' }, x.id), h('td', null, x.title),
+      rest.map((x) => h('tr', { class: 'click', 'data-id': x.id, onclick: () => modal(`${x.id} · ${x.title}`, decisionCard(x, true)) },
+        h('td', { class: 'mono nolink' }, x.id), h('td', null, x.title, ' ', discChip(x.id)),
         h('td', null, h('b', null, x.chosen), ' ', x.options?.find((o) => o.key === x.chosen)?.name || ''),
         h('td', { class: 'ink2' }, x.rationale || ''), h('td', null, h('span', { class: 'chip outline' }, x.stage)), h('td', { class: 'muted small' }, x.date)))))
       : h('div', { class: 'empty' }, 'No decisions recorded yet.'));
@@ -280,8 +283,8 @@ function decisionCard(x, readOnly) {
     h('td', null, h('ul', null, (o.pros || []).map((p) => h('li', null, p)))),
     h('td', null, h('ul', null, (o.cons || []).map((p) => h('li', null, p)))),
     h('td', null, h('span', { class: 'effort' }, o.effort || '–'))));
-  return h('div', { class: 'card dec' },
-    h('div', { class: 'row' }, h('span', { class: 'mono muted' }, x.id), h('h2', { class: 'grow' }, x.title), h('span', { class: 'chip outline' }, x.stage),
+  return h('div', { class: 'card dec', 'data-id': x.id },
+    h('div', { class: 'row' }, h('span', { class: 'mono muted nolink' }, x.id), h('h2', { class: 'grow' }, x.title), h('span', { class: 'chip outline' }, x.stage),
       decided ? chip('pass', 'decided') : chip('warn', 'open')),
     x.context ? h('div', { class: 'context' }, x.context.trim()) : null,
     h('table', { class: 't opts' },
@@ -290,7 +293,8 @@ function decisionCard(x, readOnly) {
     decided ? h('div', { class: 'small', style: { marginTop: '10px' } }, h('span', { class: 'muted' }, 'Your reason: '), x.rationale)
       : readOnly ? null : h('div', { class: 'col', style: { marginTop: '12px' } }, why,
         h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, pick ? `Choosing ${pick}` : 'Pick an option above'),
-          h('button', { class: 'btn primary', disabled: !pick, onclick: () => api('/api/decision/choose', { id: x.id, key: pick, rationale: why.value }, `${x.id} decided`) }, 'Decide'))));
+          h('button', { class: 'btn primary', disabled: !pick, onclick: () => api('/api/decision/choose', { id: x.id, key: pick, rationale: why.value }, `${x.id} decided`) }, 'Decide'))),
+    discussionPanel(x.id, readOnly));
 }
 
 // ---------------------------------------------------------------- flags
@@ -315,11 +319,11 @@ function viewFlags() {
       h('tr', null, h('th', null, 'Flag'), h('th', null, 'Status'), h('th', null, 'Criterion'), h('th', null, 'Why it failed'), h('th', null, 'Agent'), h('th', null, 'Runs'), h('th', null, 'Opened')),
       list.flatMap((f) => {
         const runs = [...new Set(f.history.map((e) => e.run).filter(Boolean))];
-        const row = h('tr', { class: 'click', onclick: () => { UI.flagOpen = UI.flagOpen === f.id ? null : f.id; render(); } },
-          h('td', { class: 'mono' }, f.id), h('td', null, chip(FLAG_STATE[f.status] || 'idle', f.status)),
+        const row = h('tr', { class: 'click', 'data-id': f.id, onclick: () => { UI.flagOpen = UI.flagOpen === f.id ? null : f.id; render(); } },
+          h('td', { class: 'mono nolink' }, f.id), h('td', null, chip(FLAG_STATE[f.status] || 'idle', f.status)),
           h('td', null, h('div', { class: 'mono' }, f.criterion), h('div', { class: 'small muted' }, reqTitle(f.criterion))),
           h('td', null, f.summary), h('td', { class: 'mono' }, f.agent || ''),
-          h('td', null, runs.map((r) => h('a', { href: '#runs', class: 'chip outline mono', style: { marginRight: '4px' }, onclick: (e) => { e.stopPropagation(); UI.run = r; } }, r))),
+          h('td', null, runs.map((r, i) => [i ? ' ' : null, r])),
           h('td', { class: 'small muted' }, rel(f.opened_ts)));
         if (UI.flagOpen !== f.id) return [row];
         return [row, h('tr', null, h('td', { colspan: 7, style: { background: 'var(--sunken)' } },
@@ -332,4 +336,142 @@ function viewFlags() {
           f.log ? h('div', { class: 'small', style: { marginTop: '8px' } }, h('span', { class: 'muted' }, 'Log: '), h('span', { class: 'mono' }, f.log)) : null))];
       })))
       : h('div', { class: 'empty' }, UI.flagFilter === 'open' ? 'No open flags. Everything validated is passing.' : 'No flags match.'));
+}
+
+// ---------------------------------------------------------------- discussions
+// A thread per requirement or decision, kept in .forge/discussions/<ID>.jsonl.
+// Claude answers in the user's session ("Forge: answer discussions"), or instantly
+// from here when a logged-in `claude` command is available.
+function threadOf(id) { return D().discussions?.[id] || []; }
+function waitingOn(id) {
+  const t = threadOf(id); const last = t[t.length - 1];
+  return !!last && last.by === 'user' && last.kind !== 'settled';
+}
+
+function discChip(id) {
+  const t = threadOf(id);
+  if (!t.length) return null;
+  const busy = D().asking?.[id]?.since;
+  if (busy) return chip('active', 'Claude answering', 'pulse');
+  return waitingOn(id) ? chip('warn', `${t.length} · Claude to answer`)
+    : h('span', { class: 'chip outline', title: 'Discussion messages' }, '❝ ', `${t.length}`);
+}
+
+// minimal, safe markdown: paragraphs, bullets, **bold**, `code` — built as DOM, never innerHTML
+function md(text) {
+  const inline = (s) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part) =>
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? h('b', null, part.slice(2, -2))
+      : part.startsWith('`') && part.endsWith('`') && part.length > 2 ? h('code', null, part.slice(1, -1)) : part);
+  const out = []; let list = null;
+  for (const raw of String(text).split('\n')) {
+    const line = raw.trimEnd();
+    const m = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (m) { if (!list) { list = h('ul'); out.push(list); } list.append(h('li', null, inline(m[1]))); continue; }
+    list = null;
+    if (!line.trim()) continue;
+    const hd = line.match(/^#{1,4}\s+(.*)$/);
+    out.push(hd ? h('div', { class: 'mdh' }, inline(hd[1])) : h('p', null, inline(line)));
+  }
+  return out;
+}
+
+function discussionPanel(id, readOnly) {
+  const d = D(); const t = threadOf(id); const ask = d.asking?.[id]; const cli = d.discuss?.cli;
+  const busy = !!ask?.since; const waiting = waitingOn(id);
+  const expanded = t.length || UI.discOpen?.has(id);
+  const title = h('div', { class: 'section-title', style: { margin: '16px 0 6px' } },
+    h('h3', { class: 'grow' }, 'Discussion with Claude'),
+    t.length ? h('span', { class: 'small muted' }, `${t.length} message(s) · kept in the ledger`) : null);
+  if (!expanded) {
+    return h('div', null, title, h('button', { class: 'btn sm', disabled: readOnly,
+      onclick: () => { (UI.discOpen = UI.discOpen || new Set()).add(id); render(); } }, 'Discuss with Claude'),
+    h('span', { class: 'small muted', style: { marginLeft: '8px' } }, 'Challenge it, ask why, explore alternatives. The thread stays with ' + id + '.'));
+  }
+  const msgs = h('div', { class: 'thread' }, t.map((m) => h('div', { class: `msg ${m.by}` + (m.kind === 'settled' ? ' settled' : '') },
+    h('div', { class: 'mh' },
+      h('b', null, m.by === 'user' ? 'You' : 'Claude'),
+      m.kind === 'settled' ? chip('pass', 'Conclusion') : null,
+      m.model ? h('span', { class: 'muted' }, m.model) : null,
+      h('span', { class: 'grow' }),
+      m.tokens ? h('span', { class: 'muted' }, `${tok(m.tokens)} tok`) : null,
+      h('span', { class: 'muted', title: new Date(m.ts).toLocaleString() }, rel(m.ts))),
+    h('div', { class: 'mt' }, m.by === 'claude' ? md(m.text) : m.text))));
+
+  const status = busy ? h('div', { class: 'row small', style: { color: 'var(--accent)' } }, chip('active', `Claude (${ask.model}) is answering`, 'pulse'), h('span', { 'data-since': ask.since }))
+    : ask?.error ? h('div', { class: 'row small' }, chip('fail', 'No answer'), h('span', { class: 'ink2' }, ask.error))
+    : waiting ? h('div', { class: 'waiting small' },
+      h('span', null, chip('warn', 'Waiting for Claude'), ' In your Claude session, say ', h('code', null, 'Forge: answer discussions'), '.'),
+      h('button', { class: 'btn sm ghost', onclick: () => { navigator.clipboard?.writeText('Forge: answer discussions'); toast('Copied'); } }, 'Copy'),
+      cli ? h('button', { class: 'btn sm', onclick: () => api('/api/discuss/ask', { id }, (r) => `Asked Claude (${r.model})`) }, `Ask now (${d.discuss.model})`) : null)
+    : null;
+
+  if (readOnly) return h('div', null, title, t.length ? msgs : h('div', { class: 'small muted' }, 'No discussion.'), status);
+
+  const box = h('textarea', { class: 'input', rows: 2, value: UI.discDraft[id] || '',
+    placeholder: t.length ? 'Reply…' : 'What do you want to question or explore?',
+    oninput: (e) => { UI.discDraft[id] = e.target.value; } });
+  const send = async (settle, askNow) => {
+    if (!box.value.trim()) { toast('Write something first', true); return; }
+    const ok = await api('/api/discuss', { id, text: box.value, settle }, settle ? 'Conclusion recorded' : 'Sent');
+    if (!ok) return;
+    UI.discDraft[id] = '';
+    if (askNow) await api('/api/discuss/ask', { id }, (r) => `Asked Claude (${r.model})`);
+    render();
+  };
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(false, cli); });
+  return h('div', null, title, t.length ? msgs : null, status,
+    h('div', { class: 'composer' }, box,
+      h('div', { class: 'row' },
+        h('span', { class: 'grow small muted' }, cli ? 'Ctrl+Enter sends and asks Claude' : 'Claude answers in your session'),
+        h('button', { class: 'btn sm ghost', disabled: busy, title: 'Record what you concluded. Claude will propose the edits it implies; you approve them.', onclick: () => send(true) }, 'Record conclusion'),
+        cli ? h('button', { class: 'btn sm', disabled: busy, onclick: () => send(false, false) }, 'Send') : null,
+        h('button', { class: 'btn sm primary', disabled: busy, onclick: () => send(false, cli) }, cli ? `Send & ask (${d.discuss.model})` : 'Send'))));
+}
+
+// ---------------------------------------------------------------- token budget
+function budgetCard() {
+  const u = vstatus().usage || { runs: [], total: 0, discussion_tokens: 0 };
+  const b = u.budget; const pct = b ? u.total / b : null;
+  const st = pct == null ? null : pct >= 1 ? 'fail' : pct >= 0.8 ? 'warn' : 'pass';
+  const stLabel = { pass: 'within budget', warn: `${Math.round(pct * 100)}% used`, fail: 'over budget' }[st];
+  const rows = [...u.runs];
+  if (u.discussion_tokens) rows.push({ id: null, tokens: u.discussion_tokens, label: `Discussions · ${u.discussion_replies} repl${u.discussion_replies === 1 ? 'y' : 'ies'}` });
+  const max = Math.max(1, ...rows.map((r) => r.tokens || 0));
+  let cum = 0;
+  return h('div', { class: 'card budget' },
+    h('div', { class: 'row', style: { alignItems: 'flex-start' } },
+      h('div', { class: 'grow' },
+        h('div', { class: 'k' }, `Tokens spent on ${UI.version}`),
+        h('div', { class: 'row', style: { alignItems: 'baseline', gap: '10px' } },
+          h('div', { class: 'v' }, tok(u.total)),
+          b ? h('span', { class: 'muted' }, `of ${tok(b)} budget`) : h('span', { class: 'muted small' }, 'no budget set'),
+          st ? chip(st, stLabel) : null)),
+      h('button', { class: 'btn sm', onclick: () => editBudget(b) }, b ? 'Change budget' : 'Set budget')),
+    b ? h('div', { class: 'meter', title: `${u.total.toLocaleString()} of ${b.toLocaleString()} tokens` },
+      h('div', { class: `fill ${st}`, style: { width: `${Math.min(100, pct * 100)}%` } })) : null,
+    rows.length ? h('div', { class: 'brows' },
+      h('div', { class: 'brow head' }, h('span', null, 'Run'), h('span', null, 'Result'), h('span', null, 'Tokens per run'), h('span', { class: 'num' }, 'Run'), h('span', { class: 'num' }, 'Total')),
+      rows.map((r) => {
+        cum += r.tokens || 0;
+        const models = Object.entries(r.by_model || {}).map(([k, v]) => `${k} ${tok(v)}`).join(' · ');
+        return h('div', { class: 'brow', title: models ? `${r.id}: ${models}` : '' },
+          h('span', { class: r.id ? 'mono' : 'small ink2' }, r.id || r.label),
+          h('span', null, r.id ? chip(RUN_STATE[r.result] || 'idle', r.result, r.result === 'running' ? 'pulse' : '') : null),
+          h('div', { class: 'track' }, h('div', { class: 'fill' + (r.id ? '' : ' alt'), style: { width: `${((r.tokens || 0) / max) * 100}%` } })),
+          h('span', { class: 'num' }, tok(r.tokens)),
+          h('span', { class: 'num muted' }, tok(cum)));
+      }))
+      : h('div', { class: 'small muted', style: { marginTop: '8px' } }, 'No tokens spent yet. Runs and Claude’s replies in discussions count here.'));
+}
+
+function editBudget(cur) {
+  const input = h('input', { class: 'input', type: 'number', min: 0, step: 50000, value: cur || '', placeholder: 'e.g. 500000' });
+  const hint = h('div', { class: 'small muted' });
+  const upd = () => { hint.textContent = input.value ? `${tok(+input.value)} tokens for everything ${UI.version} still needs` : 'Blank removes the budget.'; };
+  input.addEventListener('input', upd); upd();
+  modal(`Token budget for ${UI.version}`, [
+    h('p', null, 'A ceiling for the whole version: every run plus Claude’s replies in discussions. The board warns at 80%. A single run is still limited by its pipeline’s own budget.'),
+    h('label', { class: 'field' }, 'Max tokens', input), hint,
+  ], (close) => [h('button', { class: 'btn', onclick: close }, 'Cancel'),
+    h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/version/budget', { id: UI.version, max_tokens: input.value ? +input.value : null }, 'Budget saved')) { close(); render(); } } }, 'Save')]);
 }

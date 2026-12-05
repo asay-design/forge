@@ -53,7 +53,7 @@ function viewRuns() {
   return h('div', null,
     h('div', { class: 'toolbar' }, h('h1', { class: 'grow' }, 'Runs'), h('span', { class: 'small muted' }, `${runs.length} run(s) in ${UI.version}`)),
     h('div', { class: 'runs' },
-      h('div', { class: 'runlist' }, runs.map((r) => h('div', { class: 'ri' + (r.id === UI.run ? ' on' : ''), onclick: () => { UI.run = r.id; UI.runDetail = null; refreshRunDetail(true).then(render); } },
+      h('div', { class: 'runlist' }, runs.map((r) => h('div', { class: 'ri nolink' + (r.id === UI.run ? ' on' : ''), 'data-id': r.id, onclick: () => { UI.run = r.id; UI.runDetail = null; refreshRunDetail(true).then(render); } },
         h('div', { class: 'row' }, h('b', { class: 'mono grow' }, r.id), chip(RUN_STATE[r.result] || 'idle', r.result, r.result === 'running' ? 'pulse' : '')),
         h('div', { class: 'small muted' }, `${r.pipeline} · ${rel(r.started)}`),
         h('div', { class: 'small ink2' }, r.result === 'running' ? [h('span', { 'data-since': r.started }), ' · in progress'] : [dur(r.duration_s), ' · ', tok(r.tokens?.total), ' tokens'])))),
@@ -89,7 +89,7 @@ function runDetail(detail) {
 
   return h('div', { class: 'col', style: { gap: '14px' } },
     h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h2', { class: 'mono' }, m.id), chip(RUN_STATE[m.result] || 'idle', running ? 'running' : m.result, running ? 'pulse' : ''),
+      h('div', { class: 'row' }, h('h2', { class: 'mono nolink' }, m.id), chip(RUN_STATE[m.result] || 'idle', running ? 'running' : m.result, running ? 'pulse' : ''),
         h('span', { class: 'grow' }), h('span', { class: 'small muted' }, `${m.pipeline} · ${new Date(m.started).toLocaleString()}`)),
       h('div', { class: 'kv', style: { marginTop: '12px' } },
         tile('Duration', running ? h('span', { 'data-since': m.started }, '') : dur(m.duration_s)),
@@ -130,7 +130,7 @@ function runDetail(detail) {
 
     h('div', { style: { display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '14px' } },
       h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Event log'), running ? chip('active', 'live', 'pulse') : null),
-        h('div', { class: 'log', style: { marginTop: '8px' } }, [...detail.events].reverse().map((e) => {
+        h('div', { class: 'log', 'data-scroll-key': 'log', style: { marginTop: '8px' } }, [...detail.events].reverse().map((e) => {
           const [icon, st, text] = (EVENT_TEXT[e.kind] || ((x) => ['•', 'idle', x.kind]))(e);
           return h('div', { class: 'e' }, h('span', { class: 'muted mono', style: { fontSize: '11.5px' } }, clock(e.ts)),
             h('span', { style: { color: `var(--${st === 'pass' ? 'good-ink' : st === 'fail' ? 'bad-ink' : st === 'warn' ? 'warn-ink' : st === 'active' ? 'accent' : 'muted'})`, textAlign: 'center' } }, icon),

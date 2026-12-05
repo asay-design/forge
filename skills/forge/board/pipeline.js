@@ -133,7 +133,7 @@ function pipeBar(pids, detail) {
     h('button', { class: 'btn sm', onclick: () => { addBlock('agent'); render(); } }, '+ Agent'),
     h('button', { class: 'btn sm', onclick: () => { addBlock('validator'); render(); } }, '+ Validator'),
     h('div', { class: 'grow' }),
-    detail ? h('span', { class: 'small muted' }, 'Showing ', h('a', { href: '#runs', onclick: () => { UI.run = detail.meta.id; } }, detail.meta.id), ' on the blocks') : null,
+    detail ? h('span', { class: 'small muted' }, `Showing ${detail.meta.id} on the blocks`) : null,
     P.dirty ? h('span', { class: 'dirty' }, '● unsaved') : null,
     P.dirty && P.id ? h('button', { class: 'btn sm ghost', onclick: () => { loadDraft(P.id); render(); } }, 'Discard') : null,
     h('button', { class: 'btn sm' + (P.dirty ? ' primary' : ''), disabled: !P.dirty, onclick: savePipeline }, used.length && P.dirty ? 'Save as revision' : 'Save'),
@@ -190,8 +190,29 @@ function palette() {
 
 // ---------------------------------------------------------------- canvas
 function canvas(states, detail) {
-  const wrap = h('div', { class: 'canvas-wrap', onclick: (e) => { if (e.target === wrap || e.target.classList.contains('canvas')) { P.sel = null; render(); } } });
-  const cv = h('div', { class: 'canvas' });
+  const isBg = (t) => t === wrap || t === cv || t.tagName === 'svg';
+  const wrap = h('div', { class: 'canvas-wrap', title: 'Drag empty space to move around', 'data-scroll-key': 'canvas:' + (P.id || 'new') });
+  // the canvas is always a screen larger than the furthest block, so there is room to grow
+  const pts = Object.values(P.layout);
+  const cv = h('div', { class: 'canvas', style: {
+    width: Math.max(1600, ...pts.map((p) => p.x + BW + 800)) + 'px',
+    height: Math.max(1000, ...pts.map((p) => p.y + 700)) + 'px' } });
+  // drag empty space to pan; a click without moving clears the selection
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !isBg(e.target)) return;
+    const sx = e.clientX, sy = e.clientY, ox = wrap.scrollLeft, oy = wrap.scrollTop; let moved = false;
+    const mv = (ev) => {
+      if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
+      moved = true; UI.dragging = true; wrap.classList.add('panning');
+      wrap.scrollLeft = ox - (ev.clientX - sx); wrap.scrollTop = oy - (ev.clientY - sy);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+      wrap.classList.remove('panning'); UI.dragging = false;
+      if (!moved && P.sel) { P.sel = null; render(); }
+    };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  });
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'edges');
   cv.append(svg);
@@ -200,7 +221,7 @@ function canvas(states, detail) {
   for (const a of P.doc.agents) cv.append(blockEl(a, 'agent', states[a.id], draw, svg));
   for (const v of P.doc.validators) cv.append(blockEl(v, 'validator', states[v.id], draw, svg));
   wrap.append(cv);
-  requestAnimationFrame(draw);
+  queueMicrotask(draw); // once render() has attached the view (rAF waits while the tab is hidden)
   return wrap;
 }
 

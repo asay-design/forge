@@ -43,6 +43,8 @@ Skills, agents, hooks and the board only **read and write these files**; none of
 │       ├── prompts/            # the exact prompt each block received, per loop
 │       ├── results/            # validator JSON results
 │       └── logs/               # raw test output, referenced by flags
+├── discussions/
+│   └── REQ-004.jsonl           # append-only debate on one requirement or decision (§5.9)
 └── flags.jsonl                 # append-only flag events (see Q3)
 ```
 
@@ -130,6 +132,7 @@ A version is **what this iteration is chasing**: a goal plus a frozen set of req
 | `pipeline` | PIPE ID | — | Current pipeline revision |
 | `out_of_scope` | list of strings | — | Explicitly *not* in this version |
 | `dates` | `{created, frozen, released}` | ✔ | ISO dates |
+| `budget` | `{max_tokens}` | — | Ceiling for the whole version: all runs + Claude's discussion replies. The board warns at 80% |
 
 ### 5.4 Requirement — `requirements/REQ-NNN.yaml`
 
@@ -271,6 +274,20 @@ A flag is a problem raised by a validator and handed back to an agent.
 
 The current state of a flag = its latest event. "What failed last week?" = filter `opened` events by date.
 
+### 5.9 Discussion — `discussions/<REQ-NNN|DEC-NNN>.jsonl`
+
+A debate between the user and Claude about one requirement or decision, kept so the *why* behind an edit survives.
+
+| Field | Notes |
+|---|---|
+| `ts` | ISO timestamp |
+| `by` | `user` · `claude` |
+| `kind` | `message` · `settled` (the user's conclusion; Claude then proposes the edits it implies) |
+| `text` | Markdown; Claude keeps to bullets, < 180 words |
+| `model`, `tokens` | On Claude's replies, when known; tokens count toward the version budget |
+
+A thread is **waiting for Claude** when its last line is a user `message`. `forge.py status` lists those threads across all versions.
+
 ---
 
 ## 6. How the board answers your three worries
@@ -305,3 +322,11 @@ The current state of a flag = its latest event. "What failed last week?" = filte
 | Flag event `carried` | A criterion still failing in a later run keeps its flag ID, so its history stays in one place |
 | Validators feed exactly one agent | Integration validators across several agents need a merge step; deferred |
 
+
+## 9. Additions from board feedback (2026-12-05)
+
+| Change | Why |
+|---|---|
+| `discussions/*.jsonl` + `forge.py discuss` | Debate a requirement or decision with Claude and keep the history next to it |
+| Version `budget.max_tokens` | See token use per run and accumulated per version against a ceiling |
+| Board: instant replies only through a logged-in `claude` CLI (`forge.yaml → discuss.cli`, or `FORGE_CLAUDE_CLI`) | Otherwise Claude answers in the user's session, which also has the code and conversation context |

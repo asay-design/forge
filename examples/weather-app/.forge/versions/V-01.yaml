@@ -10,3 +10,5 @@ out_of_scope:
   - User accounts
   - Offline mode
 dates: { created: 2026-12-05, frozen: 2026-12-05, released: null }
+budget:
+  max_tokens: 300000

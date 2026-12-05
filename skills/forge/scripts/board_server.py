@@ -7,6 +7,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -15,7 +16,8 @@ from urllib.parse import urlparse, parse_qs
 
 import forge
 from forge import (F, p, load_yaml, dump_yaml, read_jsonl, entities, requirements, config, profile,
-                   next_id, flag_state, status_info, Report, check_ledger, check_pipeline, _set_field)
+                   next_id, flag_state, status_info, Report, check_ledger, check_pipeline, _set_field,
+                   discussions, discussion, add_message, DEFAULT_MODEL_IDS, MODELS, EFFORTS)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(os.path.dirname(HERE), "board")
@@ -24,6 +26,7 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 LOCK = threading.Lock()
 DEMO = False
 _cache = {"etag": None, "state": None}
+ASKING = {}  # entity id -> {"since": ts} while Claude answers from the board, or {"error": msg}
 
 
 class ApiError(Exception):
@@ -105,12 +108,15 @@ def build_state():
         "flags": flags,
         "status": {vid: status_info(vid) for vid in versions},
         "ledger_check": report_dict(ledger),
+        "discussions": discussions(),
+        "discuss": discuss_settings(),
+        "asking": dict(ASKING),
     }
 
 
 def state():
     with LOCK:
-        tag = ledger_etag()
+        tag = ledger_etag() + hashlib.sha1(json.dumps(ASKING, sort_keys=True).encode()).hexdigest()[:6]
         if _cache["etag"] != tag:
             _cache["state"] = build_state()
             _cache["etag"] = tag
@@ -342,6 +348,116 @@ def simulate(body):
     return {"started": pid}
 
 
+# ---------------------------------------------------------------- discussions
+def discuss_settings():
+    """Where instant replies come from. Without a logged-in `claude` CLI, Claude answers in the session."""
+    d = config().get("discuss") or {}
+    cli = os.environ.get("FORGE_CLAUDE_CLI") or d.get("cli") or shutil.which("claude")
+    return {"cli": bool(cli and os.path.exists(os.path.expanduser(cli)) or (cli and shutil.which(cli))),
+            "model": d.get("model", "sonnet"), "effort": d.get("effort", "low")}
+
+
+def _cli_path():
+    d = config().get("discuss") or {}
+    cli = os.environ.get("FORGE_CLAUDE_CLI") or d.get("cli") or shutil.which("claude")
+    return os.path.expanduser(cli) if cli else None
+
+
+PEER_SYSTEM = """You are Claude, acting as a peer in the user's Forge project. The user is the brain; you are the
+hands and the reference book. You are discussing one {kind} with them.
+Rules:
+- Never decide for the user. Lay out trade-offs; when there are options, give 2-4 with pros and cons.
+- {recommend}
+- Answer their last message directly. Ask at most one focused question back.
+- Be scannable: short bullets, no paragraph over three lines, under 180 words.
+- Pitch explanations to their level: {level}.
+- You may read the project's files to ground your answer. Do not change anything."""
+
+
+def _thread_prompt(eid):
+    kind = "requirement" if eid.startswith("REQ-") else "decision"
+    ent = requirements()[eid] if kind == "requirement" else entities("decisions")[eid]
+    lines = [f"The {kind} under discussion ({eid}), as stored in the ledger:", "```yaml",
+             forge.yaml.safe_dump(ent, sort_keys=False, allow_unicode=True).strip(), "```", "", "The discussion so far:"]
+    for m in discussion(eid):
+        who = "User" if m["by"] == "user" else "Claude"
+        lines.append(f"\n[{who}{' — conclusion' if m.get('kind') == 'settled' else ''}]\n{m['text']}")
+    lines.append("\nReply to the user's last message.")
+    return kind, "\n".join(lines)
+
+
+def _ask_worker(eid, cli, model, effort):
+    kind, prompt = _thread_prompt(eid)
+    prof = profile()
+    level = ", ".join(f"{k}: {v}" for k, v in (prof.get("level") or {}).items()) or "not recorded; assume intermediate"
+    rec = ("You may state which option you would pick, labelled as your view."
+           if (config().get("peer") or {}).get("recommend") else "Do not say which option you prefer.")
+    system = PEER_SYSTEM.format(kind=kind, recommend=rec, level=level)
+    cmd = [cli, "-p", "--model", model, "--effort", effort, "--tools", "Read,Grep,Glob",
+           "--no-session-persistence", "--strict-mcp-config", "--output-format", "json", "--system-prompt", system]
+    try:
+        out = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=300, cwd=os.getcwd())
+        res = json.loads(out.stdout or "{}")
+        if res.get("is_error") or not res.get("result"):
+            raise RuntimeError(res.get("result") or out.stderr.strip()[:300] or "no answer")
+        u = res.get("usage") or {}
+        toks = sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens",
+                                           "cache_creation_input_tokens", "cache_read_input_tokens"))
+        with LOCK:
+            add_message(eid, "claude", res["result"], model=model, tokens=toks or None)
+            ASKING.pop(eid, None)
+            _cache["etag"] = None
+    except Exception as e:  # shown next to the thread; the user can retry or ask in the session
+        with LOCK:
+            ASKING[eid] = {"error": f"{e.__class__.__name__}: {e}"[:400]}
+            _cache["etag"] = None
+
+
+def post_message(body):
+    eid, text = body.get("id"), body.get("text")
+    add_message(eid, "user", text, "settled" if body.get("settle") else "message")
+    ASKING.pop(eid, None)
+    return {"id": eid}
+
+
+def ask_claude(body):
+    eid = body.get("id")
+    cli = _cli_path()
+    st = discuss_settings()
+    if not st["cli"]:
+        raise ApiError("no logged-in `claude` command found; ask in your Claude session instead")
+    t = discussion(eid)
+    if not t or t[-1].get("by") != "user":
+        raise ApiError("write your message first")
+    if eid in ASKING and "since" in ASKING[eid]:
+        raise ApiError("Claude is already answering")
+    model = body.get("model") if body.get("model") in MODELS else st["model"]
+    effort = st["effort"] if st["effort"] in EFFORTS else "low"
+    ASKING[eid] = {"since": forge.now(), "model": model}
+    threading.Thread(target=_ask_worker, args=(eid, cli, model, effort), daemon=True).start()
+    return {"id": eid, "model": model}
+
+
+def set_budget(body):
+    vid, n = body.get("id"), body.get("max_tokens")
+    vs = entities("versions")
+    if vid not in vs:
+        raise ApiError(f"{vid} not found", 404)
+    v = vs[vid]
+    if n in (None, "", 0):
+        v.pop("budget", None)
+    else:
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            raise ApiError("the budget is a number of tokens")
+        if n < 1000:
+            raise ApiError("a budget under 1,000 tokens can't fit a single agent loop")
+        v["budget"] = {"max_tokens": n}
+    dump_yaml(p("versions", vid + ".yaml"), v)
+    return {"id": vid}
+
+
 POSTS = {
     "/api/requirement": save_requirement,
     "/api/requirement/status": set_req_status,
@@ -352,6 +468,9 @@ POSTS = {
     "/api/version/current": set_current,
     "/api/pipeline": save_pipeline,
     "/api/demo/simulate": simulate,
+    "/api/discuss": post_message,
+    "/api/discuss/ask": ask_claude,
+    "/api/version/budget": set_budget,
 }
 
 
