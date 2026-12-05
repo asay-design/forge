@@ -1,0 +1,8 @@
+areas:
+  - { area: Python,           level: working, notes: "Scripts and small tools" }
+  - { area: Web frontend,     level: basic,   notes: "HTML/CSS, little JS" }
+  - { area: Mobile apps,      level: none }
+  - { area: REST APIs,        level: working }
+depth: guided
+explain: [state management, caching strategies]
+skip: [git basics, what an API is]

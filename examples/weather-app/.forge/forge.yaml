@@ -1,0 +1,12 @@
+schema: "0.1"
+project: Weather App
+current_version: V-01
+defaults:
+  agent:        { model: sonnet, effort: medium }
+  validator:    { model: haiku,  effort: low }
+  orchestrator: { model: sonnet, effort: low }
+budget:
+  max_loops: 3
+  max_tokens: 400000
+peer:
+  recommend: false

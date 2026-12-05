@@ -1,0 +1,38 @@
+id: PIPE-V01
+version: V-01
+agents:
+  - id: AG-1
+    name: Search & errors
+    model: sonnet
+    effort: medium
+    requirements: [REQ-001, REQ-002]
+    owns: ["src/search/**", "src/errors/**", "src/api/**"]
+    isolation: worktree
+    directives:
+      - "Comment every fetch call explaining what it does"
+  - id: AG-2
+    name: Persistence
+    model: haiku
+    effort: low
+    requirements: [REQ-003]
+    owns: ["src/storage/**"]
+    isolation: worktree
+validators:
+  - id: VAL-1
+    name: Search & error tests
+    kind: e2e
+    model: haiku
+    effort: low
+    checks: [REQ-001.a, REQ-001.b, REQ-002.a, REQ-002.b, REQ-002.c]
+    command: "npx playwright test tests/search tests/errors"
+    feeds: [AG-1]
+  - id: VAL-2
+    name: Persistence test
+    kind: e2e
+    model: haiku
+    effort: low
+    checks: [REQ-003.a]
+    command: "npx playwright test tests/storage"
+    feeds: [AG-2]
+budget: { max_loops: 3 }
+on_budget_exhausted: stop_and_report

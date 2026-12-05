@@ -1,0 +1,21 @@
+id: RUN-0001
+version: V-01
+pipeline: PIPE-V01
+pipeline_hash: "sha256:3f9c…"   # computed by the orchestrator
+commits: { base: a1b2c3d, end: e4f5a6b }
+models: { sonnet: claude-sonnet-5-5, haiku: claude-haiku-5-5 }
+started: 2026-12-05T10:00:00Z
+ended: 2026-12-05T10:15:51Z
+duration_s: 951
+result: budget
+agents:
+  - { id: AG-1, loops: 3, tokens: 187000, result: fail }
+  - { id: AG-2, loops: 1, tokens: 21000,  result: pass }
+validators:
+  - { id: VAL-1, executions: 3, passed: 11, failed: 4 }
+  - { id: VAL-2, executions: 1, passed: 1,  failed: 0 }
+flags:
+  opened: [FLAG-0001, FLAG-0002]
+  resolved: [FLAG-0001]
+  still_open: [FLAG-0002]
+tokens: { total: 208000, by_model: { sonnet: 187000, haiku: 21000 } }

@@ -1,0 +1,12 @@
+id: V-01
+name: Current weather
+goal: Show current weather for a searched city, in a browser, with clear errors
+status: implementing
+requirements: [REQ-001, REQ-002, REQ-003]
+decisions: [DEC-001, DEC-002]
+pipeline: PIPE-V01
+out_of_scope:
+  - Forecasts beyond today
+  - User accounts
+  - Offline mode
+dates: { created: 2026-12-05, frozen: 2026-12-05, released: null }

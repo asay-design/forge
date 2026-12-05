@@ -1,0 +1,3 @@
+{"id":"FLAG-0001","event":"opened","run":"RUN-0001","loop":1,"validator":"VAL-1","agent":"AG-1","criterion":"REQ-002.b","severity":"error","summary":"Network failure shows blank screen; no retry button rendered","log":"runs/RUN-0001/logs/VAL-1-1.txt","ts":"2026-12-05T10:08:01Z"}
+{"id":"FLAG-0002","event":"opened","run":"RUN-0001","loop":1,"validator":"VAL-1","agent":"AG-1","criterion":"REQ-002.c","severity":"error","summary":"HTTP 429 handled as generic error; shows 'Something went wrong'","log":"runs/RUN-0001/logs/VAL-1-1.txt","ts":"2026-12-05T10:08:01Z"}
+{"id":"FLAG-0001","event":"resolved","run":"RUN-0001","loop":2,"ts":"2026-12-05T10:12:20Z"}

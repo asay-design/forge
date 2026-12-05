@@ -1,0 +1,288 @@
+# Forge ledger — schema v0.1
+
+> Status: **v0.1 accepted** (2026-12-05). Decisions Q1–Q6 are recorded at the end.
+
+The ledger is the single source of truth for a project managed with Forge.
+Skills, agents, hooks and the board only **read and write these files**; none of them keeps state of its own.
+
+---
+
+## 1. Principles
+
+| # | Rule | Why |
+|---|---|---|
+| P1 | Every entity has a **stable ID**, never reused or renumbered | You can always answer "what was REQ-014?" months later |
+| P2 | Plain text only: **YAML** for things you edit, **JSONL** for things that happen | Readable in git diffs, editable by hand, no database |
+| P3 | Lives in `.forge/` **inside the project repo** | Ledger history = commit history |
+| P4 | Runs are **append-only** and snapshot their inputs | A run can be explained and repeated exactly |
+| P5 | Only the **user** can set a decision's `chosen` or approve a requirement | Claude proposes; you decide |
+| P6 | Every one-line field (`title`, `summary`, `goal`) has a hard length limit | Keeps the board readable at any scale |
+
+---
+
+## 2. Folder layout
+
+```
+.forge/
+├── forge.yaml                  # project config, defaults, budgets
+├── profile.yaml                # optional override of ~/.forge/profile.yaml (Q2)
+├── versions/
+│   └── V-01.yaml
+├── requirements/
+│   └── REQ-001.yaml
+├── decisions/
+│   └── DEC-001.yaml
+├── pipelines/
+│   ├── PIPE-V01.yaml           # agents, validators, wiring
+│   └── PIPE-V01.layout.json    # board positions only (kept apart so moves don't pollute diffs)
+├── runs/
+│   └── RUN-0001/
+│       ├── run.yaml            # summary, written when the run ends
+│       ├── pipeline.snapshot.yaml
+│       ├── events.jsonl        # live progress, appended by hooks + orchestrator
+│       └── logs/               # raw test output, referenced by flags
+└── flags.jsonl                 # append-only flag events (see Q3)
+```
+
+---
+
+## 3. IDs
+
+| Entity | Format | Example | Scope |
+|---|---|---|---|
+| Version | `V-NN` | `V-03` | project |
+| Requirement | `REQ-NNN` | `REQ-014` | project (survives across versions) |
+| Acceptance criterion | `REQ-NNN.x` | `REQ-014.b` | requirement |
+| Decision | `DEC-NNN` | `DEC-007` | project |
+| Pipeline | `PIPE-Vnn[-k]` | `PIPE-V03-2` | version (`-k` = revision) |
+| Agent block | `AG-N` | `AG-2` | pipeline |
+| Validator block | `VAL-N` | `VAL-1` | pipeline |
+| Run | `RUN-NNNN` | `RUN-0412` | project |
+| Flag | `FLAG-NNNN` | `FLAG-0091` | project |
+
+Next free number = highest existing + 1. IDs of deleted items are never reused.
+
+---
+
+## 4. Shared vocabularies
+
+**Status colours on the board** — every entity maps to one of these five:
+
+| Board state | Meaning |
+|---|---|
+| ⚪ `idle` | Not started / draft |
+| 🔵 `active` | Being worked on right now |
+| 🟢 `pass` | Done and validated |
+| 🟡 `warn` | Done, with warnings or open questions |
+| 🔴 `fail` | Failing, blocked, or budget exhausted |
+
+**Models** — aliases in files you edit: `haiku` · `sonnet` · `opus` · `fable`.
+Runs record the resolved model ID (e.g. `claude-sonnet-5-5`) for reproducibility.
+
+**Effort** — `low` · `medium` · `high` · `xhigh` · `max`.
+
+**Stages** — `strategy` (0) · `prerequisites` (1) · `implementing` (2) · `validation` (3).
+
+---
+
+## 5. Entities
+
+### 5.1 `forge.yaml` — project config
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `schema` | string | ✔ | Ledger schema version, e.g. `"0.1"` |
+| `project` | string | ✔ | Display name |
+| `current_version` | Version ID | ✔ | What the board opens on |
+| `defaults.agent` | `{model, effort}` | ✔ | Pre-filled when you drop a new agent block |
+| `defaults.validator` | `{model, effort}` | ✔ | Same for validators |
+| `defaults.orchestrator` | `{model, effort}` | ✔ | The session that runs the loop |
+| `budget.max_loops` | int | ✔ | Per agent, per run |
+| `budget.max_tokens` | int | — | Per run; run stops and reports when hit |
+| `peer.recommend` | bool | ✔ | May Claude state a preferred option? (see Q1) |
+
+### 5.2 `profile.yaml` — experience profile (output of the interview)
+
+Lives in `~/.forge/profile.yaml`; a project file overrides it field by field.
+
+| Field | Type | Notes |
+|---|---|---|
+| `areas[]` | `{area, level, notes}` | `level`: `none` · `basic` · `working` · `expert` |
+| `depth` | enum | How deep proposals go: `guided` · `standard` · `terse` |
+| `explain` | list | Topics you want explained when they come up |
+| `skip` | list | Topics you don't need explained |
+
+### 5.3 Version — `versions/V-NN.yaml`
+
+A version is **what this iteration is chasing**: a goal plus a frozen set of requirements.
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id` | Version ID | ✔ | |
+| `name` | string ≤ 40 | ✔ | Short label: "Offline mode" |
+| `goal` | string ≤ 120 | ✔ | One line: what "done" means for this version |
+| `status` | enum | ✔ | `planning` → `frozen` → `implementing` → `validating` → `released` · or `abandoned` |
+| `requirements` | REQ IDs | ✔ | Frozen once `status ≥ frozen` |
+| `decisions` | DEC IDs | — | Decisions taken for this version |
+| `pipeline` | PIPE ID | — | Current pipeline revision |
+| `out_of_scope` | list of strings | — | Explicitly *not* in this version |
+| `dates` | `{created, frozen, released}` | ✔ | ISO dates |
+
+### 5.4 Requirement — `requirements/REQ-NNN.yaml`
+
+Shown on the board as a **bullet** (`title`) that expands to `description` + criteria.
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id` | REQ ID | ✔ | |
+| `title` | string ≤ 60 | ✔ | The bullet |
+| `description` | text | ✔ | The expanded view; short paragraphs or bullets |
+| `acceptance[]` | `{id, text, check}` | ✔ | Testable criteria; `check` = how it will be verified (`test` · `manual` · `review`) |
+| `priority` | enum | ✔ | `must` · `should` · `could` |
+| `status` | enum | ✔ | `draft` → `reviewed` → `approved` → `building` → `passing` · or `failing` · `dropped` |
+| `version` | Version ID | ✔ | Version it currently belongs to |
+| `depends_on` | REQ IDs | — | Ordering hint for the pipeline |
+| `touches` | path globs | — | Files it is expected to change; the board uses this to **warn about overlapping agents** |
+| `review[]` | `{date, kind, note, resolution}` | — | Claude's peer review. `kind`: `question` · `risk` · `suggestion`. `resolution` is written by you |
+| `decisions` | DEC IDs | — | Decisions that shaped it |
+
+Rule: a requirement can only reach `approved` when every `review[]` item has a `resolution`.
+
+### 5.5 Decision — `decisions/DEC-NNN.yaml`
+
+Each options table Claude shows you is saved as a decision, whatever you end up choosing.
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id` | DEC ID | ✔ | |
+| `title` | string ≤ 60 | ✔ | The question being decided |
+| `stage` | stage | ✔ | |
+| `context` | text ≤ 3 lines | ✔ | Why this needs deciding |
+| `options[]` | `{key, name, summary, pros[], cons[], effort}` | ✔ | 2–4 options; `effort`: `S` · `M` · `L` |
+| `recommendation` | `{key, reason}` | — | Only if `peer.recommend: true` |
+| `status` | enum | ✔ | `open` → `decided` · or `superseded` |
+| `chosen` | option key | when decided | **Set by user only** |
+| `rationale` | text | when decided | In your words |
+| `supersedes` | DEC ID | — | When a later decision replaces this one |
+| `date` | ISO date | ✔ | |
+
+### 5.6 Pipeline — `pipelines/PIPE-Vnn.yaml`
+
+The graph you build on the board. Editing a pipeline after a run has used it creates a **new revision** (`-2`, `-3`…), so old runs keep pointing at what they actually ran.
+
+**Agent block**
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id` | `AG-N` | ✔ | |
+| `name` | string ≤ 30 | ✔ | |
+| `model`, `effort` | alias, enum | ✔ | Defaults from `forge.yaml` |
+| `requirements` | REQ IDs | ✔ | What this agent builds |
+| `owns` | path globs | — | Files it may change; others are read-only to it |
+| `isolation` | enum | ✔ | `worktree` (default) · `shared` |
+| `directives` | list of strings | — | Extra instructions from you |
+| `max_loops` | int | — | Overrides the budget for this agent |
+
+**Validator block**
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id` | `VAL-N` | ✔ | |
+| `name` | string ≤ 30 | ✔ | |
+| `kind` | enum | ✔ | `unit` · `integration` · `e2e` · `lint` · `review` |
+| `model`, `effort` | alias, enum | ✔ | Usually `haiku` / `low` |
+| `checks` | criterion IDs | ✔ | e.g. `REQ-001.a` |
+| `command` | string | if not `review` | What actually runs |
+| `feeds` | AG IDs | ✔ | Agents that receive its flags |
+
+**Pipeline-level**
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id`, `version` | | ✔ | |
+| `budget` | `{max_loops, max_tokens}` | — | Overrides `forge.yaml` |
+| `on_budget_exhausted` | enum | ✔ | `stop_and_report` (decided) |
+
+**Checks the board runs before you can start a pipeline**
+
+| Check | Level |
+|---|---|
+| Every `approved` requirement of the version is assigned to an agent | 🔴 error |
+| Every `acceptance` criterion with `check: test` is covered by a validator | 🔴 error (see Q5) |
+| Two agents' `owns` / `touches` overlap while both use `shared` isolation | 🔴 error |
+| Overlap with `worktree` isolation (will need a merge) | 🟡 warning |
+| An agent with no validator feeding it | 🟡 warning |
+
+### 5.7 Run — `runs/RUN-NNNN/`
+
+**`run.yaml`** (summary, written at the end; the board computes the same numbers live from events while running)
+
+| Field | Notes |
+|---|---|
+| `id`, `version`, `pipeline` | |
+| `pipeline_hash` | Hash of `pipeline.snapshot.yaml` |
+| `commits` | `{base, end}` |
+| `models` | Alias → resolved model ID actually used |
+| `started`, `ended`, `duration_s` | |
+| `result` | `pass` · `fail` · `budget` · `aborted` |
+| `agents[]` | `{id, loops, tokens, result}` |
+| `validators[]` | `{id, executions, passed, failed}` |
+| `flags` | `{opened: [...], resolved: [...], still_open: [...]}` |
+| `tokens` | `{total, by_model}` (see Q4) |
+
+**`events.jsonl`** — one line per event; this is what drives live progress.
+
+```json
+{"ts":"2026-12-05T10:02:11Z","kind":"agent_started","agent":"AG-1","loop":1}
+```
+
+| `kind` | Extra fields |
+|---|---|
+| `run_started` / `run_finished` | `result` |
+| `agent_started` / `agent_finished` | `agent`, `loop`, `tokens` |
+| `validator_started` / `validator_result` | `validator`, `passed[]`, `failed[]`, `log` |
+| `flag_opened` / `flag_resolved` | `flag` |
+| `loop` | `agent`, `loop`, `reason` (which flags it is fixing) |
+| `warning` | `message` |
+| `budget_hit` | `limit` (`loops` · `tokens`), `agent?` |
+
+### 5.8 Flag — `flags.jsonl`
+
+A flag is a problem raised by a validator and handed back to an agent.
+
+| Field | Notes |
+|---|---|
+| `id` | `FLAG-NNNN` |
+| `event` | `opened` · `resolved` · `wontfix` · `reopened` |
+| `run`, `loop` | Where it happened |
+| `validator`, `agent` | Who raised it / who must fix it |
+| `criterion` | e.g. `REQ-002.b` |
+| `severity` | `error` · `warning` · `info` |
+| `summary` | ≤ 100 chars: *why* it failed, in plain words |
+| `log` | Path into `runs/RUN-NNNN/logs/` |
+
+The current state of a flag = its latest event. "What failed last week?" = filter `opened` events by date.
+
+---
+
+## 6. How the board answers your three worries
+
+| Question | Where it comes from |
+|---|---|
+| *Which feature am I really implementing?* | `forge.yaml → current_version` → version `goal` + its requirements |
+| *What failed last week?* | `flags.jsonl` filtered by date, grouped by requirement |
+| *What is this version chasing?* | Version `goal`, `requirements`, `out_of_scope` |
+| *Where is the run right now?* | Last lines of the active run's `events.jsonl` |
+
+---
+
+## 7. Decisions (2026-12-05)
+
+| # | Question | Decided |
+|---|---|---|
+| **Q1** | May Claude say which option it would pick? | **No**: pros and cons only (`peer.recommend: false`), changeable per project |
+| **Q2** | Profile per project or global? | **Global** `~/.forge/profile.yaml`, with an optional project `.forge/profile.yaml` override |
+| **Q3** | Flag storage | **One append-only `flags.jsonl`** |
+| **Q4** | Token counts per agent | **Best effort**: `null` when unavailable; to verify in the hooks step |
+| **Q5** | Missing validator coverage for a `check: test` criterion | **Hard error**: the pipeline can't start |
+| **Q6** | Requirement changes version | **Moves and keeps its ID** |

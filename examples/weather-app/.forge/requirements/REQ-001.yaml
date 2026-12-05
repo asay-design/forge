@@ -1,0 +1,18 @@
+id: REQ-001
+title: Search weather by city name
+description: |
+  A search box where the user types a city and gets the current
+  temperature, condition and an icon.
+acceptance:
+  - { id: REQ-001.a, text: "Typing 'Madrid' and pressing Enter shows temperature in °C", check: test }
+  - { id: REQ-001.b, text: "Result appears in under 2 s on a normal connection",        check: test }
+priority: must
+status: passing
+version: V-01
+touches: ["src/search/**", "src/api/client.*"]
+review:
+  - date: 2026-12-05
+    kind: question
+    note: "Should ambiguous names (e.g. 'Paris' FR vs US) show a picker or pick the largest?"
+    resolution: "Pick the largest for V-01; picker goes to V-02."
+decisions: [DEC-001]

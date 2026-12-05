@@ -1,0 +1,11 @@
+id: DEC-002
+title: Frontend approach for V-01
+stage: strategy
+context: Small app, user has basic frontend experience and wants to understand the code.
+options:
+  - { key: A, name: Plain HTML + JS, summary: "No build step", pros: [Nothing hidden, Easy to read], cons: [Gets messy as it grows], effort: S }
+  - { key: B, name: React + Vite,    summary: "Component framework", pros: [Scales well, Standard], cons: [More concepts to learn at once], effort: M }
+status: decided
+chosen: A
+rationale: "Learn the basics first; migrate when V-02 adds forecasts."
+date: 2026-12-05

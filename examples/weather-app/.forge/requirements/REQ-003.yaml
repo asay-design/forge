@@ -1,0 +1,9 @@
+id: REQ-003
+title: Remember last searched city
+description: Reopening the app shows the last city searched, without typing it again.
+acceptance:
+  - { id: REQ-003.a, text: "After reload, last city's weather is shown", check: test }
+priority: should
+status: passing
+version: V-01
+touches: ["src/storage/**"]

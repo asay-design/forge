@@ -1,0 +1,19 @@
+id: REQ-002
+title: Clear error messages
+description: |
+  Unknown cities, network failures and API rate limits each show
+  a specific, human-readable message. The app never shows a blank screen.
+acceptance:
+  - { id: REQ-002.a, text: "Unknown city shows 'City not found'",            check: test }
+  - { id: REQ-002.b, text: "Network failure shows a retry button",          check: test }
+  - { id: REQ-002.c, text: "Rate-limit response shows 'Try again in a minute'", check: test }
+priority: must
+status: failing
+version: V-01
+depends_on: [REQ-001]
+touches: ["src/errors/**", "src/api/client.*"]
+review:
+  - date: 2026-12-05
+    kind: risk
+    note: "REQ-001 and REQ-002 both touch src/api/client — agents will overlap."
+    resolution: "Same agent builds both."

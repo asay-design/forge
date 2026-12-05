@@ -1,0 +1,23 @@
+id: DEC-001
+title: Which weather data provider?
+stage: strategy
+context: |
+  V-01 needs current conditions by city name. Free tier must be enough
+  for development; the key must not be exposed in the browser.
+options:
+  - key: A
+    name: Open-Meteo
+    summary: Free, no API key, geocoding included
+    pros: [No key to manage, Generous limits, Simple JSON]
+    cons: [Fewer condition details, No SLA]
+    effort: S
+  - key: B
+    name: OpenWeatherMap
+    summary: Popular, key required
+    pros: [Lots of tutorials, Rich condition codes and icons]
+    cons: [Needs a key → needs a small backend proxy, Free tier rate limits]
+    effort: M
+status: decided
+chosen: A
+rationale: "No key means no backend for V-01. Revisit if we need richer data."
+date: 2026-12-05
