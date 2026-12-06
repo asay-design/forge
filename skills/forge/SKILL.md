@@ -11,7 +11,7 @@ Forge turns development into four stages the user drives. Claude is the **hands 
 |---|---|---|---|
 | 0 · Strategy | Answers the interview, chooses between options | Interviews, lays out options with pros and cons | `references/stage-0-strategy.md` |
 | 1 · Prerequisites | Writes requirements, resolves review notes, approves | Reviews each requirement as a peer, proposes acceptance criteria | `references/stage-1-requirements.md` |
-| 2 · Pipeline | Places agents and validators, picks model and effort | Runs pre-flight checks, explains costs and risks | `references/stage-2-pipeline.md` |
+| 2 · Pipeline | Places test writers, builders and checkers, picks model and effort | Runs pre-flight checks, explains costs and risks | `references/stage-2-pipeline.md` |
 | 3 · Run | Starts the run, decides what to do with open flags | Orchestrates build → validate loops within budget | `references/stage-3-run.md` |
 
 Read **only** the reference for the stage you are in. Field-level details live in `references/ledger-schema.md`; output layouts in `references/formats.md`.
@@ -48,6 +48,7 @@ These rules are the point of Forge. Each one exists because the user wants to st
 | `prompt RUN AG-N\|VAL-N` | Render the exact prompt for a block into `runs/RUN/prompts/` and print its path |
 | `event RUN KIND [k=v …]` | Append an event |
 | `validator-result RUN VAL-N FILE` | Record a validator's JSON result; opens and resolves flags |
+| `tests RUN [lock AG-N \| reopen AG-N --reason \| uphold --flags]` | Locked tests: status, lock a test writer's tests, and the user's rulings on disputes (stage 3) |
 | `run finish RUN` | Compute `run.yaml` and update requirement statuses |
 | `hazards [V-NN] [--json]` | File overlaps and dependency problems between a version's requirements (see stage 1) |
 | `discuss [ID] [--as user\|claude] [--text T\|-] [--settle]` | No ID: list threads waiting for Claude. ID only: print the thread. With `--text`: append a message |
@@ -72,6 +73,8 @@ The user can debate any requirement or decision — from the board or in chat. E
 - Offer it when the user starts stage 1 or 2, and whenever they ask "where are we?". Run it in the background so the session stays free.
 - The user may change the ledger from the board between your turns: re-read files (or `forge.py status`) before acting, never rely on what you remember of them.
 - Runs are still yours to orchestrate. When the user pastes `Forge: run PIPE-…` from the board, follow stage 3.
+- The user may rule on a test dispute from the board (Flags). Before continuing a run, check `forge.py tests RUN` for rulings you haven't acted on.
+- Requirements change freely until their version is frozen; the board refuses edits after that.
 - The board can show replies instantly only when a logged-in `claude` CLI is found (`forge.yaml → discuss.cli`); otherwise threads wait for you.
 - A version may carry `budget.max_tokens`. Before starting a run, compare the version's spend (status card `TOKENS` line) with it and say so if the run could cross it.
 

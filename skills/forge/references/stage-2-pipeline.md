@@ -2,19 +2,25 @@
 
 Goal: the user designs the graph of agents and validators that will build the version. Claude makes the costs and risks of each choice visible; the user places the blocks.
 
-## 2.1 Tests come first
+## 2.1 Tests come first: three kinds of block
 
-Validators can only check what tests exist for. Before builders run, the tests for every `check: test` criterion must exist and be reviewed by the user — they are the executable form of the acceptance criteria, so they're part of the design, not an implementation detail.
+| Block | Does | Can't |
+|---|---|---|
+| **Test writer** (agent, `role: tests`) | Turns the criteria into tests **before anything is built**, from the criteria alone | Build, or see any implementation |
+| **Builder** (agent, `role: build`) | Writes the code | Change, delete or add test files |
+| **Checker** (validator) | Runs the locked tests on one builder's work, reports per criterion | Change anything; if a test doesn't match its criterion it **disputes** it, and the user rules |
 
-Offer the user these options (as a decision):
+Wire them test writer → checker (`tests_by`) and checker → builder (`feeds`). A test writer writes tests for exactly the criteria its checkers check.
+
+Why: whoever sets the goal posts never builds, and nobody but the user can move them. When the writer finishes, Forge locks the tests (hashes + a copy in each builder's worktree). Every checker result first compares the hashes; a changed test voids the result and sends the builder back with a flag.
+
+Before builders run, the tests for every `check: test` criterion must exist and be reviewed by the user — they are the executable form of the acceptance criteria. Offer the user these options (as a decision):
 
 | | Option | Pros | Cons |
 |---|---|---|---|
-| A | A test-author agent writes them, the user reviews | Fast · consistent | User has to read test code |
-| B | The user writes them | Full understanding | Slow if new to testing |
+| A | A test writer block writes them, the user reviews before they lock (`tests_review: user`, default) | Fast · consistent · protected by the lock | User has to read test code |
+| B | The user writes them; checkers list them in `tests` | Full understanding | Slow if new to testing; no lock history |
 | C | Claude writes them with the user, one criterion at a time | Teaches testing | More turns |
-
-A test-author is an agent block with `role: tests`. It owns only the test globs. Builders (`role: build`) never own test files, so they can't make a test pass by changing it.
 
 ## 2.2 Agents
 
@@ -34,11 +40,11 @@ Help the user split requirements across agents. Things to make visible (as facts
 
 Higher effort and bigger models cost more tokens per loop and usually need fewer loops. Say that; let the user weigh it.
 
-Ask about `directives` — anything the user wants every line of that agent's code to respect (style, comments, libraries to avoid).
+Ask about **extra instructions** (`instructions`) — anything the user wants that block to respect: style, comments, libraries to avoid, limits ("use no more than 3 API calls when testing this; raise a flag if not done by then"). They go word for word into that block's prompt. A checker reports a problem that belongs to no criterion as a flag on its own ID (`VAL-N`).
 
-## 2.3 Validators
+## 2.3 Checkers (validators)
 
-One or more per agent. Each lists the criteria it `checks`, the `command` that runs the tests, the `tests` globs it relies on, and which agents it `feeds`. `kind: review` validators have no command: a model reads the diff against the criteria (use for `check: review`).
+One or more per builder. Each lists the criteria it `checks`, the `command` that runs the tests, the test writer it takes tests from (`tests_by`) or the existing test files it relies on (`tests`), and the builder it `feeds`. `kind: review` checkers have no command and no tests: a model reads the diff against the criteria (use for `check: review`).
 
 ## 2.4 Write and check
 

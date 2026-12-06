@@ -132,7 +132,7 @@ def run_detail(run):
     return {"meta": load_yaml(os.path.join(d, "run.yaml")),
             "events": read_jsonl(os.path.join(d, "events.jsonl")),
             "pipeline": load_yaml(os.path.join(d, "pipeline.snapshot.yaml")),
-            "prompts": prompts}
+            "prompts": prompts, "tests_lock": forge.load_contract(run)}
 
 
 def run_file(run, kind, name):
@@ -166,6 +166,10 @@ def save_requirement(body):
         if rid not in reqs:
             raise ApiError(f"{rid} not found", 404)
         r = reqs[rid]
+        vst = entities("versions").get(r.get("version"), {}).get("status")
+        if vst != "planning":
+            raise ApiError(f"{r.get('version')} is {vst}: its requirements are locked. "
+                           "Change it in a version still in planning")
     else:
         vid = body.get("version") or config()["current_version"]
         v = entities("versions").get(vid)
@@ -248,8 +252,12 @@ def resolve_review(body):
         raise ApiError(f"{rid} not found", 404)
     r = reqs[rid]
     rv = r.get("review") or []
+    note = body.get("note")
+    if note is not None and not (isinstance(idx, int) and 0 <= idx < len(rv) and rv[idx].get("note") == note):
+        # the list changed since the board drew it (Claude added or reordered notes): find the note by its text
+        idx = next((i for i, x in enumerate(rv) if x.get("note") == note), None)
     if not isinstance(idx, int) or not 0 <= idx < len(rv):
-        raise ApiError("no such review note")
+        raise ApiError("that review note changed or is gone; the board will reload it")
     rv[idx]["resolution"] = text or None
     dump_yaml(p("requirements", rid + ".yaml"), r)
     return {"id": rid}
@@ -288,6 +296,26 @@ def set_req_status(body):
         raise ApiError("the board can set approved, dropped, draft or reviewed")
     _set_field(p("requirements", rid + ".yaml"), "status", status)
     return {"id": rid}
+
+
+def tests_uphold(body):
+    fid, reason = body.get("flag"), (body.get("reason") or "").strip() or None
+    st = flag_state().get(fid)
+    if not st or st.get("severity") != "dispute" or st.get("status") != "open":
+        raise ApiError(f"{fid} is not an open test dispute")
+    forge.uphold_dispute(st["run"], fid, reason)
+    return {"flag": fid}
+
+
+def tests_reopen(body):
+    fid, reason = body.get("flag"), (body.get("reason") or "").strip()
+    st = flag_state().get(fid)
+    if not st or st.get("severity") != "dispute" or st.get("status") != "open":
+        raise ApiError(f"{fid} is not an open test dispute")
+    if not reason:
+        raise ApiError("say what should change in the tests: the test writer gets your words")
+    forge.reopen_tests(st["run"], st.get("agent"), reason, [fid])
+    return {"flag": fid, "agent": st.get("agent")}
 
 
 def decide(body):
@@ -370,15 +398,24 @@ def save_pipeline(body):
             n += 1
         pid = f"{base}-{n}"
     doc["id"] = pid
-    for b in doc.get("agents") or []:
-        for k in ("requirements", "owns", "directives"):
+    for b in (doc.get("agents") or []) + (doc.get("validators") or []):
+        for k in ("requirements", "owns", "directives", "checks", "tests", "tests_by", "feeds"):
             if k in b:
                 b[k] = clean_list(b[k])
-    for b in doc.get("validators") or []:
-        for k in ("checks", "tests", "feeds"):
-            if k in b:
-                b[k] = clean_list(b[k])
-    order = ["id", "version", "agents", "validators", "budget", "on_budget_exhausted"]
+        if "instructions" in b:
+            text = (b["instructions"] or "").strip()
+            if len(text) > 1500:
+                raise ApiError(f"{b.get('id')}: extra instructions are longer than 1500 characters")
+            if text:
+                b["instructions"] = text + "\n" if "\n" in text else text
+                b.pop("directives", None)
+            else:
+                b.pop("instructions", None)
+        if not b.get("tests_by"):
+            b.pop("tests_by", None)
+    if doc.get("tests_review") == "user":
+        doc.pop("tests_review")  # the default
+    order = ["id", "version", "tests_review", "agents", "validators", "budget", "on_budget_exhausted"]
     out = {k: doc[k] for k in order if k in doc}
     out.setdefault("on_budget_exhausted", "stop_and_report")
     os.makedirs(p("pipelines"), exist_ok=True)
@@ -518,6 +555,8 @@ POSTS = {
     "/api/requirement": save_requirement,
     "/api/requirement/status": set_req_status,
     "/api/review/resolve": resolve_review,
+    "/api/tests/uphold": tests_uphold,
+    "/api/tests/reopen": tests_reopen,
     "/api/hazard/resolve": resolve_hazard,
     "/api/decision/choose": decide,
     "/api/version/freeze": freeze_version,

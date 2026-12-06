@@ -142,7 +142,7 @@ table.t tr.click:hover td { background: var(--sunken); }
 .req .head { display: flex; align-items: center; gap: 10px; padding: 11px 14px; cursor: pointer; }
 .req .head:hover { background: var(--sunken); }
 .req .chev { width: 14px; color: var(--muted); transition: transform .15s; }
-.req.open .chev { transform: rotate(90deg); }
+.req.open > .head .chev { transform: rotate(90deg); }
 .req .title { font-weight: 550; }
 .req .body { padding: 2px 14px 16px 38px; display: none; }
 .req.open .body { display: block; }
@@ -303,3 +303,17 @@ table.matrix tr.shared.critical .i { color: var(--bad-ink); } table.matrix tr.sh
 .chip.req.off { border-color: var(--warn); color: var(--warn-ink); }
 .kbd { font: 600 11.5px var(--mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--surface); }
 table.keys td { padding: 4px 8px; } table.keys td:first-child { white-space: nowrap; }
+
+/* discussion: collapsed by default, the header toggles it */
+.disc-head { cursor: pointer; gap: 8px; user-select: none; border-radius: 6px; }
+.disc-head:hover h3 { color: var(--accent); }
+.disc-head .chev { display: inline-block; width: 14px; color: var(--muted); transition: transform .15s; }
+.disc-head.open .chev { transform: rotate(90deg); }
+
+/* test writer (writes the locked tests) · checker (runs them) */
+.block .state.warn { background: var(--warn-wash); color: var(--warn-ink); }
+.block.tests { border-style: dashed; border-color: var(--accent); }
+.block.tests.sel { border-style: solid; }
+.block.agent.tests .kind { background: var(--accent); color: var(--page); }
+.agent.tests .port { right: auto; left: -8px; }
+svg.edges path.e.tests { stroke-dasharray: 5 4; stroke: var(--accent); }

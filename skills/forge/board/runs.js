@@ -39,6 +39,11 @@ const EVENT_TEXT = {
   loop: (e) => ['↻', 'warn', `${e.agent} goes to loop ${e.loop} to fix ${(e.reason || []).join(', ')}`],
   budget_hit: (e) => ['■', 'fail', `${e.agent || 'Run'} hit the ${e.limit} budget`],
   warning: (e) => ['!', 'warn', e.message || 'warning'],
+  tests_locked: (e) => ['🔒', 'pass', `${e.agent}'s tests locked (v${e.version}, ${e.files} file(s))`],
+  tests_reopened: (e) => ['🔓', 'warn', `You reopened ${e.agent}'s tests: ${e.reason}`],
+  tests_tampered: (e) => ['✕', 'fail', `${e.agent} changed locked tests (${(e.files || []).join(', ')}); ${e.validator}'s result thrown away`],
+  test_disputed: (e) => ['?', 'warn', `${e.validator} disputes the test for ${e.criterion} (${e.flag}): you decide`],
+  dispute_upheld: (e) => ['✓', 'pass', `You upheld the test for ${e.criterion} (${e.flag})`],
 };
 
 function viewRuns() {
@@ -69,7 +74,8 @@ function analyse(detail) {
   for (const e of ev) {
     const A = agents[e.agent];
     if (e.kind === 'agent_started' && A) { cur[e.agent] = e.loop; A.cells[e.loop - 1] = { state: 'active', phase: 'building', results: [], started: e.ts }; }
-    if (e.kind === 'agent_finished' && A) { const c = A.cells[e.loop - 1]; if (c) { c.phase = 'validating'; c.tokens = e.tokens; c.ended = e.ts; } A.tokens += e.tokens || 0; }
+    if (e.kind === 'agent_finished' && A) { const c = A.cells[e.loop - 1]; if (c) { c.phase = A.spec.role === 'tests' ? 'to lock' : 'validating'; c.tokens = e.tokens; c.ended = e.ts; } A.tokens += e.tokens || 0; }
+    if (e.kind === 'tests_locked' && A) { const c = A.cells[(cur[e.agent] || 1) - 1]; if (c) { c.state = 'pass'; c.phase = `locked v${e.version}`; } }
     if (e.kind === 'validator_result') {
       const a = feeds[e.validator]; const c = agents[a]?.cells[(cur[a] || 1) - 1];
       if (c) { c.results.push(e); c.state = (e.failed || []).length ? 'fail' : 'pass'; c.phase = c.state === 'pass' ? 'passed' : 'failed'; }
@@ -106,6 +112,11 @@ function runDetail(detail) {
         h('div', { class: 'cells' }, Array.from({ length: a.max }, (_, i) => {
           const c = a.cells[i];
           if (!c) return h('div', { class: 'cell idle' }, h('div', { class: 'l' }, `LOOP ${i + 1}`), 'not needed' );
+          if (a.spec.role === 'tests') {
+            const st = c.state === 'active' && !running ? 'idle' : c.state;
+            return h('div', { class: `cell ${st}` + (st === 'active' ? ' pulse' : '') }, h('div', { class: 'l' }, i ? `REOPEN ${i}` : 'WRITE'),
+              h('div', null, st === 'pass' ? '🔒 ' + c.phase : st === 'active' ? 'writing…' : c.phase), h('div', { class: 'small muted' }, c.tokens ? tok(c.tokens) + ' tok' : ''));
+          }
           const st = c.state === 'active' && !running ? 'idle' : c.state;
           const failed = c.results.flatMap((r) => r.failed || []);
           return h('div', { class: `cell ${st}` + (st === 'active' ? ' pulse' : ''), title: failed.length ? 'Failed: ' + failed.join(', ') : '' },
@@ -113,6 +124,7 @@ function runDetail(detail) {
             h('div', null, st === 'active' ? c.phase + '…' : st === 'pass' ? '✓ passed' : st === 'fail' ? `✕ ${failed.length} failed` : c.phase),
             h('div', { class: 'small muted' }, c.tokens ? tok(c.tokens) + ' tok' : ''));
         })),
+        a.spec.role === 'tests' ? h('div', { style: { textAlign: 'right' } }, chip(a.cells.some((c) => c.state === 'pass') ? 'pass' : 'idle', 'test writer')) :
         h('div', { style: { textAlign: 'right' } }, a.cells.length ? chip(a.cells[a.cells.length - 1].state === 'pass' ? 'pass' : a.cells[a.cells.length - 1].state === 'active' && running ? 'active' : 'fail',
           a.cells[a.cells.length - 1].state === 'pass' ? 'done' : a.cells[a.cells.length - 1].state === 'active' && running ? 'working' : a.cells.length >= a.max ? 'budget' : 'failing') : chip('idle', 'waiting'))))),
       Object.values(agents).some((a) => a.tokens) ? [
@@ -121,6 +133,8 @@ function runDetail(detail) {
           h('span', { class: 'mono' }, `${a.spec.id} · ${a.spec.model}`),
           h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${(a.tokens / maxTok) * 100}%` } })),
           h('span', { style: { textAlign: 'right' } }, tok(a.tokens))))] : null),
+
+    lockCard(detail),
 
     runFlags.length ? h('div', { class: 'card', style: { padding: '0' } },
       h('div', { style: { padding: '14px 16px 0' } }, h('h2', null, 'Flags in this run')),
@@ -143,6 +157,28 @@ function runDetail(detail) {
           : h('div', { class: 'small muted' }, 'No prompts recorded for this run.'),
         h('div', { class: 'subhead' }, 'Models used'),
         h('div', { class: 'col', style: { gap: '2px' } }, Object.entries(m.models || {}).map(([k, v]) => h('div', { class: 'small' }, h('span', { class: 'mono' }, k), h('span', { class: 'muted' }, ` → ${v}`)))))));
+}
+
+// what the test writers locked, every reopen with the user's reason, and any tampering caught
+function lockCard(detail) {
+  const lock = detail.tests_lock || {};
+  const ids = Object.keys(lock);
+  if (!ids.length) return null;
+  const tampered = detail.events.filter((e) => e.kind === 'tests_tampered');
+  return h('div', { class: 'card' },
+    h('div', { class: 'section-title' }, h('h2', { class: 'grow' }, '🔒 Locked tests'),
+      h('span', { class: 'small muted' }, 'written before the build · only you can change them')),
+    ids.map((w) => { const e = lock[w];
+      return h('div', { style: { marginBottom: '10px' } },
+        h('div', { class: 'row' }, h('b', { class: 'mono' }, w),
+          e.reopen ? chip('warn', 'reopened, waiting for the writer') : chip('pass', `v${e.version} · ${Object.keys(e.files || {}).length} file(s)`),
+          h('span', { class: 'grow' }), e.locked ? h('span', { class: 'small muted' }, rel(e.locked)) : null),
+        h('div', { class: 'row wrap', style: { marginTop: '6px' } }, Object.keys(e.files || {}).map((f) => h('span', { class: 'chip outline mono', title: e.files[f] }, f))),
+        (e.history || []).filter((x) => x.reason).map((x) => h('div', { class: 'small', style: { marginTop: '4px' } }, h('span', { class: 'muted' }, `v${x.version} because you said: `), x.reason)),
+        e.reopen ? h('div', { class: 'small', style: { marginTop: '4px' } }, h('span', { class: 'muted' }, 'Reopened: '), e.reopen.reason) : null,
+        (e.upheld || []).map((u) => h('div', { class: 'small', style: { marginTop: '4px' } }, h('span', { class: 'muted' }, `Upheld ${u.criterion}`), u.reason ? ': ' + u.reason : '')));
+    }),
+    tampered.length ? h('div', { class: 'small', style: { color: 'var(--bad-ink)' } }, `✕ Caught ${tampered.length} change(s) to locked tests; those results were thrown away.`) : null);
 }
 
 function tile(k, v, s) {

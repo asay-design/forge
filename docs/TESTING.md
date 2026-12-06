@@ -41,7 +41,7 @@ ls -la ~/.claude/skills/forge     # should point to path/to/forge/skills/forge
 
 - [ ] D1 · Overview → click any `REQ-`/`DEC-` link: it opens that item and highlights it.
 - [ ] D2 · Overview → **Set budget** → 150000: the card shows "0 of 150k budget".
-- [ ] D3 · REQ-001 → **Discuss with Claude** → write a question → **Send**: chip "Waiting for Claude".
+- [ ] D3 · REQ-001 → click **Discussion with Claude** to expand it → write a question → **Send**: chip "Waiting for Claude".
 - [ ] D4 ◆ · In chat: `Forge: answer discussions`. Expect: within about 2 s the reply appears on the board, with bullets and under 180 words.
 - [ ] D5 · Write a conclusion → **Record conclusion**: green "Conclusion" message.
 - [ ] D6 ◆ · In chat: `continue`. Expect: Claude proposes edits from your conclusion and **waits for your OK** before changing REQ-001.
@@ -58,11 +58,24 @@ ls -la ~/.claude/skills/forge     # should point to path/to/forge/skills/forge
 - [ ] H7 · Edit a requirement → Suggested model `opus` with a reason. Later in E, put it on a haiku agent. Expect: a pre-flight warning and an ! on the chip; **Use opus** in the agent panel fixes it.
 - [ ] H8 · `j`/`k` move the highlight, `e` edits, `a` approves, `g p` opens the pipeline.
 
+## I · Editing, review answers, locked tests (free)
+
+Do these on the demo board first (`tools/demo.sh`, V-01 · `PIPE-V01-2`), then repeat I1–I3 on your forge-test board.
+
+- [ ] I1 · Requirements → open a requirement in a version in planning, whatever its status (draft, reviewed, approved, dropped): **Edit** is there. In a frozen version: "🔒 Locked" instead, and `e` says why.
+- [ ] I2 · A requirement with two review notes: type an answer in both, click **Save** on only one. Expect: the other answer is still typed, and the header says "1 unsaved". With two unsaved: **Save all answers**.
+- [ ] I3 · The discussion starts collapsed: one line with message count, "Waiting for Claude" or "Concluded". Click it to expand; `c` expands and focuses the reply box.
+- [ ] I4 · Pipeline: `t` adds a **test writer** (dashed), `v` a **checker**, `a` a **builder**. Drag from the test writer's dot to a checker: a dashed "🔒 locked tests" line. The test writer's panel lists the criteria it will write tests for.
+- [ ] I5 · Select a checker → **Extra instructions**: `Use no more than 3 API calls; raise a flag if not done by then` → Save. The block shows "✎ instructions".
+- [ ] I6 · **▶ Start run → Simulate run** on `PIPE-V01-2`. Expect in Runs: AG-3 "WRITE 🔒 locked v1" first; AG-1's first check thrown away with "AG-1 changed locked tests".
+- [ ] I7 · Within 90 s a **Needs you** flag appears (Flags). Open it → **Reopen AG-3's tests** with an empty reason: refused. Type a reason → Reopen. Expect: Runs shows "REOPEN 1 · locked v2" and the 🔒 Locked tests card quotes your reason.
+- [ ] I8 · The run ends **pass**; the overview's next step is no longer waiting on you.
+
 ## E · Stage 2 pipeline ◆
 
 | # | Do | Expect |
 |---|---|---|
-| E1 | `Propose a pipeline: one tests agent and one builder, both haiku · low` | Claude explains options; the pipeline is yours to place |
+| E1 | `Propose a pipeline: a test writer, a builder and a checker, all haiku · low` | Claude explains options; the pipeline is yours to place |
 | E2 | Board → Pipeline → drag blocks, drag empty space to pan, scroll | Canvas scrolls and pans; position kept when you switch views and come back |
 | E3 | Drag REQ-001 onto the builder; wire a validator to it from its dot; command `python3 -m unittest`; tests `tests/**` | Edge drawn; inspector updates |
 | E4 | Leave a test criterion unchecked → **Save** | Pre-flight **error**: the criterion isn't covered. Fix it, save again → 0 errors |
@@ -73,6 +86,7 @@ ls -la ~/.claude/skills/forge     # should point to path/to/forge/skills/forge
 | # | Do | Expect |
 |---|---|---|
 | F1 | **▶ Start run** → copy → paste `Forge: run PIPE-V01` in chat | Claude records the run and starts agents with the models you chose |
+| F1b | After the test writer finishes | Claude shows you its test files and **asks before locking**; then `forge.py tests RUN-0001` says "locked v1" |
 | F2 | Watch Pipeline and Runs while it runs | Blocks pulse; loop boxes fill; event log grows live; duration ticks |
 | F3 | `git branch` in the terminal | `forge/RUN-0001/AG-1` etc. exist; `main` untouched |
 | F4 | Runs → **Prompts sent** → open one | The exact prompt the agent received |

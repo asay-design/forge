@@ -31,8 +31,12 @@ function newDraft() {
   P.sel = null;
 }
 
+const isWriter = (b) => b?.role === 'tests';
+const writers = () => P.doc.agents.filter(isWriter);
+const builders = () => P.doc.agents.filter((a) => !isWriter(a));
+
 function autoPlace() {
-  P.doc.agents.forEach((a, i) => { P.layout[a.id] = P.layout[a.id] || { x: 80, y: 60 + i * 230 }; });
+  P.doc.agents.forEach((a, i) => { P.layout[a.id] = P.layout[a.id] || (isWriter(a) ? { x: 880, y: 60 + i * 230 } : { x: 80, y: 60 + i * 230 }); });
   P.doc.validators.forEach((v, i) => {
     if (P.layout[v.id]) return;
     const fed = P.layout[(v.feeds || [])[0]];
@@ -40,19 +44,25 @@ function autoPlace() {
   });
 }
 
+// kind: 'agent' (builder) · 'tests' (test writer, an agent with role: tests) · 'validator' (checker)
 function addBlock(kind) {
   const cfg = D().config.defaults || {};
-  const list = kind === 'agent' ? P.doc.agents : P.doc.validators;
-  const prefix = kind === 'agent' ? 'AG-' : 'VAL-';
+  const isVal = kind === 'validator';
+  const list = isVal ? P.doc.validators : P.doc.agents;
+  const prefix = isVal ? 'VAL-' : 'AG-';
   const n = 1 + Math.max(0, ...list.map((b) => +b.id.split('-')[1] || 0));
   const id = prefix + n;
-  const def = cfg[kind] || {};
+  const def = cfg[isVal ? 'validator' : 'agent'] || {};
   const b = kind === 'agent'
-    ? { id, name: `Agent ${n}`, role: 'build', model: def.model || 'sonnet', effort: def.effort || 'medium', requirements: [], owns: [], isolation: 'worktree' }
-    : { id, name: `Validator ${n}`, kind: 'e2e', model: def.model || 'haiku', effort: def.effort || 'low', checks: [], command: '', tests: [], feeds: [] };
+    ? { id, name: `Builder ${n}`, role: 'build', model: def.model || 'sonnet', effort: def.effort || 'medium', requirements: [], owns: [], isolation: 'worktree' }
+    : kind === 'tests'
+      ? { id, name: `Test writer ${n}`, role: 'tests', model: def.model || 'sonnet', effort: def.effort || 'medium', requirements: [], owns: ['tests/**'], isolation: 'worktree' }
+      : { id, name: `Checker ${n}`, kind: 'unit', model: def.model || 'haiku', effort: def.effort || 'low', checks: [], command: '', tests: [], tests_by: [], feeds: [] };
   list.push(b);
-  const ys = Object.values(P.layout).map((p) => p.y);
-  P.layout[id] = { x: kind === 'agent' ? 80 : 480, y: ys.length ? Math.max(...ys) + 230 : 60 };
+  const ys = Object.values(P.layout).filter((p) => p.x === ({ agent: 80, tests: 880, validator: 480 }[kind])).map((p) => p.y);
+  P.layout[id] = { x: { agent: 80, tests: 880, validator: 480 }[kind], y: ys.length ? Math.max(...ys) + 230 : 60 };
+  // a new checker next to a single test writer uses its tests
+  if (isVal && writers().length === 1) b.tests_by = [writers()[0].id];
   P.sel = id; P.dirty = true;
   return b;
 }
@@ -74,20 +84,29 @@ function blockStates(detail) {
   const maxOf = (a) => a.max_loops || pipe.budget?.max_loops || D().config.budget?.max_loops || 3;
   const feeds = {}; (pipe.validators || []).forEach((v) => { feeds[v.id] = (v.feeds || [])[0]; });
   const cur = {};
+  const wr = new Set((pipe.agents || []).filter(isWriter).map((a) => a.id));
   for (const a of pipe.agents || []) out[a.id] = { loops: [], max: maxOf(a) };
   for (const e of detail.events) {
-    if (e.kind === 'agent_started' && out[e.agent]) { cur[e.agent] = e.loop; out[e.agent].loops[e.loop - 1] = 'active'; out[e.agent].phase = 'building'; }
-    if (e.kind === 'agent_finished' && out[e.agent]) { out[e.agent].phase = 'validating'; }
+    if (e.kind === 'agent_started' && out[e.agent]) { cur[e.agent] = e.loop; out[e.agent].loops[e.loop - 1] = 'active'; out[e.agent].phase = wr.has(e.agent) ? 'writing tests' : 'building'; }
+    if (e.kind === 'agent_finished' && out[e.agent]) { out[e.agent].phase = wr.has(e.agent) ? 'waiting to lock' : 'validating'; }
+    if (e.kind === 'tests_locked' && out[e.agent]) { out[e.agent].loops[e.loop ? e.loop - 1 : out[e.agent].loops.length - 1] = 'pass'; out[e.agent].locked = `🔒 locked v${e.version} · ${e.files} file(s)`; }
+    if (e.kind === 'tests_reopened' && out[e.agent]) { out[e.agent].locked = '🔓 reopened by you'; }
     if (e.kind === 'validator_started') { out[e.validator] = { state: 'active', label: 'running…' }; }
     if (e.kind === 'validator_result') {
-      const a = feeds[e.validator]; const failed = (e.failed || []).length;
-      out[e.validator] = { state: failed ? 'fail' : 'pass', label: `${(e.passed || []).length} passed · ${failed} failed` };
+      const a = feeds[e.validator]; const failed = (e.failed || []).length; const disp = (e.disputed || []).length;
+      out[e.validator] = e.void ? { state: 'fail', label: 'void: locked tests changed' }
+        : { state: failed ? 'fail' : disp ? 'warn' : 'pass', label: `${(e.passed || []).length} passed · ${failed} failed` + (disp ? ` · ${disp} disputed` : '') };
       if (out[a] && cur[a]) { out[a].loops[cur[a] - 1] = failed ? 'fail' : 'pass'; out[a].phase = failed ? 'failed' : 'passed'; }
     }
   }
   const running = detail.meta.result === 'running';
   for (const a of pipe.agents || []) {
     const s = out[a.id]; const last = s.loops[s.loops.length - 1];
+    if (wr.has(a.id)) {
+      s.state = !s.loops.length ? 'idle' : last === 'active' ? (running ? 'active' : 'idle') : 'pass';
+      s.label = !s.loops.length ? 'not run' : s.state === 'active' ? s.phase : s.locked || 'written, not locked';
+      continue;
+    }
     s.state = !s.loops.length ? 'idle' : last === 'active' ? 'active' : last;
     if (!running && s.state === 'active') s.state = 'idle';
     s.label = !s.loops.length ? 'not run' : s.state === 'active' ? `loop ${s.loops.length} · ${s.phase}` : `${s.loops.length}/${s.max} loops · ${s.state === 'pass' ? 'passing' : 'failing'}`;
@@ -130,8 +149,9 @@ function pipeBar(pids, detail) {
   return h('div', { class: 'bar' },
     sel,
     used.length ? h('span', { class: 'chip outline', title: 'Saving creates a new revision so these runs keep pointing at what they ran' }, `used by ${used.length} run(s)`) : null,
-    h('button', { class: 'btn sm', onclick: () => { addBlock('agent'); render(); } }, '+ Agent'),
-    h('button', { class: 'btn sm', onclick: () => { addBlock('validator'); render(); } }, '+ Validator'),
+    h('button', { class: 'btn sm', title: 'a', onclick: () => { addBlock('agent'); render(); } }, '+ Builder'),
+    h('button', { class: 'btn sm', title: 'v', onclick: () => { addBlock('validator'); render(); } }, '+ Checker'),
+    h('button', { class: 'btn sm', title: 't', onclick: () => { addBlock('tests'); render(); } }, '+ Test writer'),
     h('div', { class: 'grow' }),
     detail ? h('span', { class: 'small muted' }, `Showing ${detail.meta.id} on the blocks`) : null,
     P.dirty ? h('span', { class: 'dirty' }, '● unsaved') : null,
@@ -168,7 +188,7 @@ function startRun() {
 function palette() {
   const reqs = reqsOf(UI.version).filter((r) => r.status !== 'dropped');
   const owner = {};
-  P.doc.agents.forEach((a) => (a.requirements || []).forEach((r) => { owner[r] = a.id; }));
+  builders().forEach((a) => (a.requirements || []).forEach((r) => { owner[r] = a.id; }));
   const unassigned = reqs.filter((r) => !owner[r.id]);
   const groups = {};
   reqs.forEach((r) => (groups[groupOf(r)] = groups[groupOf(r)] || []).push(r));
@@ -183,7 +203,7 @@ function palette() {
   h('div', { style: { fontFamily: 'system-ui', fontSize: '12px', color: 'var(--ink-2)' } }, r.title)));
   return h('aside', { class: 'side' },
     h('h3', null, 'Requirements'),
-    h('p', { class: 'small muted', style: { margin: '4px 0 10px' } }, 'Drag onto an agent to assign. Drag a group name to assign the whole group.'),
+    h('p', { class: 'small muted', style: { margin: '4px 0 10px' } }, 'Drag onto a builder to assign. Drag a group name to assign the whole group.'),
     reqs.length ? names.map((g) => h('div', { class: 'pgroup' },
       names.length > 1 || g !== 'Ungrouped' ? h('div', { class: 'pghead', draggable: true, title: `Drag to assign all of ${g}`,
         ondragstart: (e) => { e.dataTransfer.setData('text/req', JSON.stringify(groups[g].map((r) => r.id))); e.dataTransfer.effectAllowed = 'move'; } },
@@ -195,10 +215,11 @@ function palette() {
       clusters.map((c) => h('div', { class: 'mono' }, c.join(' + ')))) : null,
     h('h3', { style: { marginTop: '22px' } }, 'How it works'),
     h('ul', { class: 'small ink2', style: { paddingLeft: '16px', margin: '6px 0' } },
-      h('li', null, 'Agents build. Validators run tests and send flags back.'),
-      h('li', null, 'Drag from a block’s dot to another block to connect a validator to the agent it checks.'),
-      h('li', null, 'Click a block to edit model, effort, files and checks.'),
-      h('li', null, 'Keys: a agent · v validator · Ctrl+S save · Del delete · ? all keys')));
+      h('li', null, h('b', null, 'Test writer'), ' turns the criteria into tests before anything is built. Forge then locks them.'),
+      h('li', null, h('b', null, 'Builder'), ' writes the code. It can’t change the locked tests.'),
+      h('li', null, h('b', null, 'Checker'), ' runs the locked tests on a builder’s work and sends flags back. If a test looks wrong, it asks you instead.'),
+      h('li', null, 'Wire them by dragging from a block’s dot: test writer → checker → builder.'),
+      h('li', null, 'Keys: a builder · v checker · t test writer · Ctrl+S save · Del delete · ? all keys')));
 }
 
 // ---------------------------------------------------------------- canvas
@@ -239,8 +260,8 @@ function canvas(states, detail) {
 }
 
 function portXY(id) {
-  const p = P.layout[id]; const isAgent = !!P.doc.agents.find((a) => a.id === id);
-  return isAgent ? [p.x + BW, p.y + PORT_Y] : [p.x, p.y + PORT_Y];
+  const p = P.layout[id]; const ag = P.doc.agents.find((a) => a.id === id);
+  return ag && !isWriter(ag) ? [p.x + BW, p.y + PORT_Y] : [p.x, p.y + PORT_Y];
 }
 
 function curve(x1, y1, x2, y2) {
@@ -265,24 +286,49 @@ function drawEdges(svg, states, running) {
     t.textContent = 'flags ↩';
     svg.append(t);
   }
+  // test writer → checker: the locked tests it runs
+  for (const v of P.doc.validators) for (const w of v.tests_by || []) {
+    const pw = P.layout[w]; const pv = P.layout[v.id];
+    if (!pw || !pv) continue;
+    const [x1, y1, x2, y2] = [pv.x + BW, pv.y + PORT_Y + 20, pw.x, pw.y + PORT_Y];
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', curve(x1, y1, x2, y2)); path.setAttribute('class', 'e tests');
+    svg.append(path);
+    const t = document.createElementNS(ns, 'text');
+    t.setAttribute('x', (x1 + x2) / 2); t.setAttribute('y', (y1 + y2) / 2 - 8); t.setAttribute('text-anchor', 'middle'); t.setAttribute('class', 'e');
+    t.textContent = '🔒 locked tests';
+    svg.append(t);
+  }
+}
+
+function writerCriteria(w) {
+  const users = P.doc.validators.filter((v) => (v.tests_by || []).includes(w.id));
+  const byTest = new Set(criteriaOf(UI.version).filter((c) => c.check === 'test').map((c) => c.id));
+  return { users, ids: [...new Set(users.flatMap((v) => v.checks || []).filter((c) => byTest.has(c)))] };
 }
 
 function blockEl(b, kind, st, draw, svg) {
   const pos = P.layout[b.id];
-  const el = h('div', { class: `block ${kind}` + (P.sel === b.id ? ' sel' : ''), style: { left: pos.x + 'px', top: pos.y + 'px' },
+  const writer = kind === 'agent' && isWriter(b);
+  const el = h('div', { class: `block ${kind}` + (writer ? ' tests' : '') + (P.sel === b.id ? ' sel' : ''), style: { left: pos.x + 'px', top: pos.y + 'px' },
     onclick: (e) => { e.stopPropagation(); if (P.sel !== b.id) { P.sel = b.id; render(); } } });
-  const head = h('div', { class: 'bh' }, h('span', { class: 'kind' }, kind === 'agent' ? (b.role === 'tests' ? 'TESTS' : 'AGENT') : 'CHECK'),
+  const head = h('div', { class: 'bh' }, h('span', { class: 'kind' }, writer ? 'TESTS' : kind === 'agent' ? 'BUILD' : 'CHECK'),
     h('span', { class: 'mono muted' }, b.id), h('span', { class: 'bname grow' }, b.name));
+  const wc = writer ? writerCriteria(b) : null;
+  const note = (b.instructions || (b.directives || []).length) ? h('span', { class: 'chip outline', title: 'Extra instructions: ' + (b.instructions || (b.directives || []).join(' · ')) }, '✎ instructions') : null;
   const body = h('div', { class: 'bb' },
     h('div', { class: 'row' }, h('span', { class: 'chip outline' }, `${b.model} · ${b.effort}`),
-      kind === 'validator' ? h('span', { class: 'chip outline' }, b.kind) : h('span', { class: 'small muted' }, b.isolation === 'shared' ? 'shared checkout' : 'own worktree')),
+      kind === 'validator' ? h('span', { class: 'chip outline' }, b.kind) : h('span', { class: 'small muted' }, b.isolation === 'shared' ? 'shared checkout' : 'own worktree'), note),
+    writer ? h('div', { class: 'small ink2' }, wc.ids.length ? `Writes tests for ${wc.ids.length} criteria` : h('span', { style: { color: 'var(--warn-ink)' } }, 'Wire it to a checker'),
+      wc.users.length ? ` · run by ${wc.users.map((v) => v.id).join(', ')}` : '', h('div', { class: 'mono muted' }, (b.owns || []).join(' '))) :
     kind === 'agent'
       ? h('div', { class: 'reqs-in' }, (b.requirements || []).length
         ? b.requirements.map((r) => { const mh = D().requirements[r]?.model_hint; const off = mh?.model && mh.model !== b.model;
           return h('span', { class: 'chip req' + (off ? ' off' : ''), title: (D().requirements[r]?.title || '') + (off ? ` — suggests ${mh.model}${mh.reason ? ': ' + mh.reason : ''}` : '') }, off ? '! ' : null, r,
           h('span', { class: 'x', title: 'Unassign', onclick: (e) => { e.stopPropagation(); b.requirements = b.requirements.filter((x) => x !== r); touch(); render(); } }, '×')); })
         : h('span', { class: 'placeholder' }, 'Drop requirements here'))
-      : h('div', { class: 'small ink2' }, `${(b.checks || []).length} criteria`, (b.feeds || [])[0] ? ` · checks ${(b.feeds || [])[0]}` : h('span', { style: { color: 'var(--warn-ink)' } }, ' · not connected')));
+      : h('div', { class: 'small ink2' }, `${(b.checks || []).length} criteria`, (b.feeds || [])[0] ? ` · checks ${(b.feeds || [])[0]}` : h('span', { style: { color: 'var(--warn-ink)' } }, ' · not connected'),
+        (b.tests_by || []).length ? h('div', { class: 'small muted' }, `🔒 tests by ${b.tests_by.join(', ')}`) : null));
   el.append(head, body);
   if (st) {
     if (kind === 'agent') {
@@ -292,7 +338,7 @@ function blockEl(b, kind, st, draw, svg) {
       el.append(h('div', { class: `state ${st.state}` }, st.label));
     }
   }
-  const port = h('div', { class: 'port', title: kind === 'agent' ? 'Drag to a validator' : 'Drag to the agent this validator checks' });
+  const port = h('div', { class: 'port', title: writer ? 'Drag to the checker that runs these tests' : kind === 'agent' ? 'Drag to the checker that judges this builder' : 'Drag to the builder it checks, or to the test writer whose tests it runs' });
   el.append(port);
 
   // drag to move
@@ -335,7 +381,13 @@ function blockEl(b, kind, st, draw, svg) {
       const agentId = kind === 'agent' ? b.id : tid;
       const valId = kind === 'validator' ? b.id : tid;
       const val = P.doc.validators.find((x) => x.id === valId); const ag = P.doc.agents.find((x) => x.id === agentId);
-      if (!val || !ag) { toast('Connect a validator to an agent', true); return; }
+      if (!val || !ag) { toast('Connect a checker to a builder or a test writer', true); return; }
+      if (isWriter(ag)) {
+        if (val.kind === 'review') { toast('A review checker reads the diff; it has no tests to take', true); return; }
+        val.tests_by = [ag.id]; touch(); render();
+        toast(`${val.id} now runs the tests ${ag.id} writes`);
+        return;
+      }
       val.feeds = [ag.id]; touch(); render();
       toast(`${val.id} now checks ${ag.id}`);
     };
@@ -343,14 +395,14 @@ function blockEl(b, kind, st, draw, svg) {
   });
 
   // drop requirements on agents
-  if (kind === 'agent') {
+  if (kind === 'agent' && !writer) {
     el.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('text/req')) { e.preventDefault(); el.classList.add('drop'); } });
     el.addEventListener('dragleave', () => el.classList.remove('drop'));
     el.addEventListener('drop', (e) => {
       e.preventDefault(); el.classList.remove('drop');
       const raw = e.dataTransfer.getData('text/req'); if (!raw) return;
       let ids; try { ids = JSON.parse(raw); } catch { ids = [raw]; }
-      P.doc.agents.forEach((a) => { a.requirements = (a.requirements || []).filter((x) => !ids.includes(x)); });
+      builders().forEach((a) => { a.requirements = (a.requirements || []).filter((x) => !ids.includes(x)); });
       b.requirements = [...(b.requirements || []), ...ids];
       touch(); P.sel = b.id; render();
       if (ids.length > 1) toast(`${ids.length} requirements assigned to ${b.id}`);
@@ -384,7 +436,7 @@ function inspector() {
   const b = P.sel && block(P.sel);
   const chk = P.id ? D().pipelines[P.id]?.check : null;
   return h('aside', { class: 'side right inspector' },
-    b ? (P.doc.agents.includes(b) ? agentForm(b) : validatorForm(b)) : pipelineForm(),
+    b ? (isWriter(b) ? writerForm(b) : P.doc.agents.includes(b) ? agentForm(b) : validatorForm(b)) : pipelineForm(),
     h('div', { class: 'section-title', style: { marginTop: '22px' } }, h('h3', { class: 'grow' }, 'Pre-flight checks')),
     P.dirty ? h('div', { class: 'small muted' }, 'Save to re-run the checks on your changes.') : null,
     chk ? h('div', { class: 'preflight' },
@@ -401,38 +453,72 @@ function pipelineForm() {
   const toks = h('input', { class: 'input', type: 'number', min: 0, step: 10000, value: d.budget.max_tokens ?? '' });
   bind(d.budget, 'max_loops', loops, (x) => x ? +x : undefined);
   bind(d.budget, 'max_tokens', toks, (x) => x ? +x : undefined);
-  const nA = d.agents.length, nV = d.validators.length;
+  const review = bind(d, 'tests_review', h('select', { class: 'input' },
+    [['user', 'I review them, then they lock'], ['auto', 'Lock them as soon as they’re written']].map(([v, l]) => h('option', { value: v, selected: (d.tests_review || 'user') === v }, l))));
+  const nB = builders().length, nW = writers().length, nV = d.validators.length;
   return h('div', null,
-    h('h3', null, P.id || 'New pipeline'), h('div', { class: 'small muted', style: { margin: '2px 0 14px' } }, `${nA} agent(s) · ${nV} validator(s) · ${UI.version}`),
+    h('h3', null, P.id || 'New pipeline'), h('div', { class: 'small muted', style: { margin: '2px 0 14px' } }, `${nB} builder(s) · ${nW} test writer(s) · ${nV} checker(s) · ${UI.version}`),
     field('Max loops per agent', loops, 'build → check cycles before stopping'),
     field('Max tokens per run', toks, 'blank = project default'),
+    nW ? field('New tests', review, 'before builders start') : null,
     h('div', { class: 'small muted', style: { marginTop: '10px' } }, 'When the budget runs out, the run stops and reports to you.'),
     h('div', { class: 'small', style: { marginTop: '14px' } }, 'Select a block to edit it.'));
 }
 
+// extra instructions: free text the block's prompt carries word for word
+function instructionsField(b, placeholder) {
+  const ta = h('textarea', { class: 'input', rows: 4, maxlength: 1500, placeholder,
+    value: b.instructions ?? (b.directives || []).join('\n') });
+  ta.addEventListener('input', () => { b.instructions = ta.value; delete b.directives; touch(); updateDirty(); });
+  return [field('Extra instructions', ta, 'added word for word to its prompt'), counted(ta, 1500)];
+}
+
 function agentForm(b) {
   const name = bind(b, 'name', h('input', { class: 'input', value: b.name, maxlength: 40 }));
-  const role = bind(b, 'role', sel(['build', 'tests'], b.role || 'build'));
   const model = bind(b, 'model', sel(MODELS, b.model));
   const effort = bind(b, 'effort', sel(EFFORTS, b.effort));
   const iso = bind(b, 'isolation', sel(['worktree', 'shared'], b.isolation || 'worktree'));
   const owns = bind(b, 'owns', h('textarea', { class: 'input mono', rows: 3, value: (b.owns || []).join('\n'), placeholder: 'src/search/**' }), toLines);
-  const dirs = bind(b, 'directives', h('textarea', { class: 'input', rows: 3, value: (b.directives || []).join('\n'), placeholder: 'One instruction per line' }), toLines);
   const ml = bind(b, 'max_loops', h('input', { class: 'input', type: 'number', min: 1, max: 20, value: b.max_loops ?? '', placeholder: 'pipeline default' }), (x) => x ? +x : undefined);
   return h('div', null,
-    h('div', { class: 'row' }, h('span', { class: 'kind mono', style: { fontWeight: 700 } }, b.id), h('h3', { class: 'grow' }, 'Agent')),
+    h('div', { class: 'row' }, h('span', { class: 'kind mono', style: { fontWeight: 700 } }, b.id), h('h3', { class: 'grow' }, 'Builder')),
     field('Name', name), counted(name, 30),
     h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Model', model)), h('div', { class: 'grow' }, field('Effort', effort))),
     h('div', { class: 'small muted', style: { margin: '-4px 0 8px' } }, MODEL_HINT[b.model] || ''),
     hintAdvice(b),
-    field('Role', role, b.role === 'tests' ? 'writes the tests validators run' : 'builds requirements'),
     field('Requirements', h('div', { class: 'row wrap' }, (b.requirements || []).length ? b.requirements.map((r) => h('span', { class: 'chip req' }, r,
       h('span', { class: 'x', onclick: () => { b.requirements = b.requirements.filter((x) => x !== r); touch(); render(); } }, '×'))) : h('span', { class: 'small muted' }, 'Drag requirements onto the block'))),
     field('Files it may change', owns, 'one glob per line'),
     field('Isolation', iso, b.isolation === 'shared' ? 'works in your checkout' : 'own git worktree and branch'),
     field('Max loops', ml),
-    field('Your directives', dirs),
-    h('button', { class: 'btn sm ghost danger', style: { marginTop: '12px' }, onclick: () => removeBlock(b.id) }, 'Delete agent'));
+    instructionsField(b, 'e.g. Comment every fetch call. No new dependencies.'),
+    h('button', { class: 'btn sm ghost danger', style: { marginTop: '12px' }, onclick: () => removeBlock(b.id) }, 'Delete builder'));
+}
+
+function writerForm(b) {
+  const name = bind(b, 'name', h('input', { class: 'input', value: b.name, maxlength: 40 }));
+  const model = bind(b, 'model', sel(MODELS, b.model));
+  const effort = bind(b, 'effort', sel(EFFORTS, b.effort));
+  const iso = bind(b, 'isolation', sel(['worktree', 'shared'], b.isolation || 'worktree'));
+  const owns = bind(b, 'owns', h('textarea', { class: 'input mono', rows: 2, value: (b.owns || []).join('\n'), placeholder: 'tests/**' }), toLines);
+  const ml = bind(b, 'max_loops', h('input', { class: 'input', type: 'number', min: 1, max: 20, value: b.max_loops ?? '', placeholder: 'pipeline default' }), (x) => x ? +x : undefined);
+  const { users, ids } = writerCriteria(b);
+  const crit = Object.fromEntries(criteriaOf(UI.version).map((c) => [c.id, c]));
+  return h('div', null,
+    h('div', { class: 'row' }, h('span', { class: 'kind mono', style: { fontWeight: 700 } }, b.id), h('h3', { class: 'grow' }, 'Test writer')),
+    h('div', { class: 'small ink2', style: { margin: '2px 0 10px' } }, 'Runs first. Turns the criteria into tests without seeing any implementation. Forge then locks them: builders can’t change them, and only you can reopen them.'),
+    field('Name', name), counted(name, 30),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Model', model)), h('div', { class: 'grow' }, field('Effort', effort))),
+    h('div', { class: 'small muted', style: { margin: '-4px 0 8px' } }, MODEL_HINT[b.model] || ''),
+    field('Test files it writes', owns, 'locked once written; no builder may own them'),
+    field('Writes tests for', h('div', { class: 'col', style: { gap: '3px' } }, ids.length
+      ? ids.map((c) => h('div', { class: 'small' }, h('span', { class: 'mono' }, c), ' ', h('span', { class: 'ink2' }, crit[c]?.text || '')))
+      : h('span', { class: 'small muted' }, 'The criteria of the checkers wired to it. Drag from its dot to a checker.')),
+      users.length ? `(from ${users.map((v) => v.id).join(', ')})` : null),
+    field('Isolation', iso, b.isolation === 'shared' ? 'works in your checkout' : 'own git worktree and branch'),
+    field('Max loops', ml, 'a new loop happens only when you reopen the tests'),
+    instructionsField(b, 'e.g. Use pytest. One file per requirement. No network calls in tests.'),
+    h('button', { class: 'btn sm ghost danger', style: { marginTop: '12px' }, onclick: () => removeBlock(b.id) }, 'Delete test writer'));
 }
 
 const MODEL_HINT = {
@@ -451,7 +537,11 @@ function validatorForm(b) {
   const tests = bind(b, 'tests', h('textarea', { class: 'input mono', rows: 2, value: (b.tests || []).join('\n'), placeholder: 'tests/search/**' }), toLines);
   const feeds = h('select', { class: 'input', onchange: (e) => { b.feeds = e.target.value ? [e.target.value] : []; touch(); render(); } },
     h('option', { value: '' }, '— not connected —'),
-    P.doc.agents.map((a) => h('option', { value: a.id, selected: (b.feeds || [])[0] === a.id }, `${a.id} · ${a.name}`)));
+    builders().map((a) => h('option', { value: a.id, selected: (b.feeds || [])[0] === a.id }, `${a.id} · ${a.name}`)));
+  const by = h('select', { class: 'input', onchange: (e) => { b.tests_by = e.target.value ? [e.target.value] : []; touch(); render(); } },
+    h('option', { value: '' }, '— tests already exist (you reviewed them) —'),
+    writers().map((a) => h('option', { value: a.id, selected: (b.tests_by || [])[0] === a.id }, `${a.id} · ${a.name}`)));
+  const lockedBy = writers().find((w) => (b.tests_by || []).includes(w.id));
   const crits = criteriaOf(UI.version);
   const fed = P.doc.agents.find((a) => a.id === (b.feeds || [])[0]);
   const fill = () => {
@@ -459,12 +549,14 @@ function validatorForm(b) {
     b.checks = [...new Set([...(b.checks || []), ...mine])]; touch(); render();
   };
   return h('div', null,
-    h('div', { class: 'row' }, h('span', { class: 'mono', style: { fontWeight: 700 } }, b.id), h('h3', { class: 'grow' }, 'Validator')),
+    h('div', { class: 'row' }, h('span', { class: 'mono', style: { fontWeight: 700 } }, b.id), h('h3', { class: 'grow' }, 'Checker')),
+    h('div', { class: 'small ink2', style: { margin: '2px 0 10px' } }, 'Runs the tests on a builder’s work and never changes them. If a test doesn’t match its criterion, it asks you instead of failing the builder.'),
     field('Name', name), counted(name, 30),
     field('Checks the work of', feeds),
+    b.kind !== 'review' ? field('Runs tests written by', by, lockedBy ? `locked: ${(lockedBy.owns || []).join(' ')}` : '') : null,
     h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Kind', kind)), h('div', { class: 'grow' }, field('Model', model)), h('div', { class: 'grow' }, field('Effort', effort))),
     b.kind !== 'review' ? field('Command', cmd, 'runs in the agent’s worktree') : h('div', { class: 'small muted' }, 'A review validator reads the diff against the criteria — no command.'),
-    field('Test files', tests, 'builders can’t edit these'),
+    field(lockedBy ? 'Other test files' : 'Test files', tests, 'builders can’t edit these'),
     h('div', { class: 'field' }, h('div', { class: 'row' }, h('span', { class: 'grow small ink2' }, `Criteria checked (${(b.checks || []).length})`),
       fed ? h('button', { class: 'btn sm ghost', onclick: fill, title: `Add the ${b.kind === 'review' ? 'review' : 'test'} criteria of ${fed.id}'s requirements` }, `+ from ${fed.id}`) : null),
     h('div', { class: 'checks' }, crits.length ? crits.map((c) => h('label', null,
@@ -472,7 +564,8 @@ function validatorForm(b) {
         b.checks = e.target.checked ? [...(b.checks || []), c.id] : (b.checks || []).filter((x) => x !== c.id); touch(); render(); } }),
       h('span', null, h('span', { class: 'mono' }, c.id), ' ', h('span', { class: 'ink2' }, c.text), ' ', h('span', { class: 'chip outline', style: { lineHeight: '16px' } }, c.check))))
       : h('span', { class: 'small muted' }, 'No criteria in this version.'))),
-    h('button', { class: 'btn sm ghost danger', style: { marginTop: '12px' }, onclick: () => removeBlock(b.id) }, 'Delete validator'));
+    instructionsField(b, 'e.g. Use no more than 3 API calls when testing this. Raise a flag if validation isn’t done by then.'),
+    h('button', { class: 'btn sm ghost danger', style: { marginTop: '12px' }, onclick: () => removeBlock(b.id) }, 'Delete checker'));
 }
 
 function hintAdvice(b) {
@@ -489,7 +582,7 @@ function hintAdvice(b) {
 function removeBlock(id) {
   P.doc.agents = P.doc.agents.filter((b) => b.id !== id);
   P.doc.validators = P.doc.validators.filter((b) => b.id !== id);
-  P.doc.validators.forEach((v) => { v.feeds = (v.feeds || []).filter((x) => x !== id); });
+  P.doc.validators.forEach((v) => { v.feeds = (v.feeds || []).filter((x) => x !== id); v.tests_by = (v.tests_by || []).filter((x) => x !== id); });
   delete P.layout[id];
   P.sel = null; touch(); render();
 }

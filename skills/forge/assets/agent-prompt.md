@@ -11,7 +11,7 @@ The user designed this work and will review it. Build exactly what is asked; if 
 ## What to build
 
 {{requirements}}
-{{directives}}
+{{instructions}}
 {{flags}}
 ## Your report
 

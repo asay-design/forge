@@ -12,8 +12,13 @@ This checks the pipeline, snapshots it, records the commit and hash, creates one
 
 ## 3.2 Order
 
-1. Agents with `role: tests` first (unless their tests already exist and were reviewed).
-2. Builders next, respecting `depends_on` between their requirements. Builders with no dependency on each other run **in parallel** — send their Agent calls in the same message.
+1. **Test writers** (`role: tests`) first: `prompt RUN AG-N` → Agent → `event RUN agent_finished agent=AG-N loop=1 tokens=T`.
+2. **Lock their tests.** With `tests_review: user` (the default), show the user the files and the criterion → test mapping from the writer's report, and wait for their OK. Then:
+   ```bash
+   python3 <skill>/scripts/forge.py tests RUN lock AG-N
+   ```
+   This hashes the files, commits a copy into every builder worktree its checkers judge, and records `tests.lock.json`. A checker with `tests_by` can't record a result before this.
+3. Builders next, respecting `depends_on` between their requirements. Builders with no dependency on each other run **in parallel** — send their Agent calls in the same message.
 
 ## 3.3 One loop for one agent
 
@@ -30,10 +35,22 @@ for each validator that feeds AG-N:
 
 - Pass the block's `model` and `effort` on the Agent call: the user chose them in the pipeline, which is an explicit instruction.
 - `T` is the `total_tokens` from the agent's completion notice; omit it if you don't have it.
-- `validator-result` prints a verdict per agent: `LOOP` (render the next prompt — it automatically includes the open flags), `DONE`, or `BUDGET` (stop that agent).
+- `validator-result` prints a verdict per agent: `LOOP` (render the next prompt — it automatically includes the open flags), `DONE`, `BUDGET` (stop that agent), or `WAIT` (a test dispute needs the user; see 3.3b).
+- Before reading a checker's result, `validator-result` compares the locked tests in the builder's worktree. If any changed, the result is **void**: a `locked-tests` flag goes to the builder with the restore command, and the verdict is `LOOP`.
 - Each loop is a **fresh** agent with a freshly rendered prompt, so every prompt that ran is saved under `runs/RUN/prompts/` and the run can be replayed.
 
 Don't fix code yourself between loops, and don't edit tests. If an agent asks a question in its report, stop that agent's loop and bring the question to the user.
+
+## 3.3b Test disputes (only the user moves the goal posts)
+
+A checker that thinks a locked test doesn't match its criterion reports it in `disputes`. That opens a `dispute` flag, and the builder is **not** sent after that criterion. Stop and ask the user, showing the criterion, the test and the checker's reason (they can also rule on the board, under Flags):
+
+| | Ruling | Command |
+|---|---|---|
+| A | The test is right: the builder must meet it | `forge.py tests RUN uphold --flags FLAG-N [--reason "their words"]` |
+| B | The test must change | `forge.py tests RUN reopen AG-N --reason "their words" --flags FLAG-N`, then run the writer again (its prompt carries the reason), lock again (v2), and continue with the builder |
+
+Never reopen or uphold on your own judgment, and never pass a reason the user didn't give. `forge.py tests RUN` shows the lock state and open disputes at any time.
 
 ## 3.4 Finish
 
@@ -41,7 +58,7 @@ Don't fix code yourself between loops, and don't edit tests. If an agent asks a 
 python3 <skill>/scripts/forge.py run finish RUN-NNNN
 ```
 
-This writes `run.yaml`, updates requirement statuses and prints the run report. Show it (`formats.md`), then the status card.
+This writes `run.yaml`, updates requirement statuses and prints the run report, including each test writer's lock version, every reopen with the user's reason, and any tampering caught. An open dispute makes the run `fail`. Show the report (`formats.md`), then the status card.
 
 ## 3.5 What next (the user decides)
 

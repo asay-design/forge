@@ -1,0 +1,53 @@
+id: PIPE-V01-2
+version: V-01
+agents:
+  - id: AG-1
+    name: Search & errors
+    role: build
+    model: sonnet
+    effort: medium
+    requirements: [REQ-001, REQ-002]
+    owns: ["src/search/**", "src/errors/**", "src/api/**"]
+    isolation: worktree
+    instructions: Comment every fetch call explaining what it does.
+  - id: AG-2
+    name: Persistence
+    role: build
+    model: haiku
+    effort: low
+    requirements: [REQ-003]
+    owns: ["src/storage/**"]
+    isolation: worktree
+  - id: AG-3
+    name: Browser tests
+    role: tests
+    model: sonnet
+    effort: medium
+    requirements: []
+    owns: ["tests/**"]
+    isolation: worktree
+    instructions: |
+      Use Playwright. One spec file per requirement.
+      Stub the weather API with a fixture; tests must not call the real service.
+validators:
+  - id: VAL-1
+    name: Search & error tests
+    kind: e2e
+    model: haiku
+    effort: low
+    checks: [REQ-001.a, REQ-001.b, REQ-002.a, REQ-002.b, REQ-002.c]
+    command: "npx playwright test tests/search tests/errors"
+    tests_by: [AG-3]
+    feeds: [AG-1]
+    instructions: Run the suite at most 3 times. If it still isn't done by then, raise a flag on VAL-1 saying why.
+  - id: VAL-2
+    name: Persistence test
+    kind: e2e
+    model: haiku
+    effort: low
+    checks: [REQ-003.a]
+    command: "npx playwright test tests/storage"
+    tests_by: [AG-3]
+    feeds: [AG-2]
+budget: { max_loops: 3 }
+on_budget_exhausted: stop_and_report

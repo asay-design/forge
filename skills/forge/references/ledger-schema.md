@@ -187,12 +187,12 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 |---|---|---|---|
 | `id` | `AG-N` | ✔ | |
 | `name` | string ≤ 30 | ✔ | |
-| `role` | enum | — | `build` (default) · `tests` (writes the tests validators run) |
+| `role` | enum | — | `build` (default, a **builder**) · `tests` (a **test writer**: writes the tests checkers run, before any build; they are then locked) |
 | `model`, `effort` | alias, enum | ✔ | Defaults from `forge.yaml` |
 | `requirements` | REQ IDs | ✔ | What this agent builds |
 | `owns` | path globs | — | Files it may change; others are read-only to it |
 | `isolation` | enum | ✔ | `worktree` (default) · `shared` |
-| `directives` | list of strings | — | Extra instructions from you |
+| `instructions` | string ≤ 1500 | — | Extra instructions from you, added word for word to the block's prompt (older pipelines: `directives`, a list) |
 | `max_loops` | int | — | Overrides the budget for this agent |
 
 **Validator block**
@@ -205,8 +205,10 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 | `model`, `effort` | alias, enum | ✔ | Usually `haiku` / `low` |
 | `checks` | criterion IDs | ✔ | e.g. `REQ-001.a` |
 | `command` | string | if not `review` | What actually runs |
-| `tests` | path globs | — | Test files it relies on; builders may not own them |
-| `feeds` | AG IDs | ✔ | Agents that receive its flags (exactly one in v0.1) |
+| `tests` | path globs | — | Other test files it relies on (already reviewed by you); builders may not own them |
+| `tests_by` | AG IDs | — | Test writers whose locked tests it runs. Their `owns` are added to the protected files |
+| `feeds` | AG IDs | ✔ | The builder that receives its flags (exactly one in v0.1; never a test writer) |
+| `instructions` | string ≤ 1500 | — | Extra instructions from you, word for word in its prompt |
 
 **Pipeline-level**
 
@@ -214,6 +216,7 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 |---|---|---|---|
 | `id`, `version` | | ✔ | |
 | `budget` | `{max_loops, max_tokens}` | — | Overrides `forge.yaml` |
+| `tests_review` | enum | — | `user` (default: you review new tests before they lock) · `auto` |
 | `on_budget_exhausted` | enum | ✔ | `stop_and_report` (decided) |
 
 **Checks the board runs before you can start a pipeline**
@@ -227,6 +230,9 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 | An agent with no validator feeding it | 🟡 warning |
 | A builder owns files listed in a validator's `tests` | 🔴 error |
 | A validator feeds more than one agent (not supported in v0.1) | 🔴 error |
+| A checker feeds a test writer, or names a `tests_by` that isn't one | 🔴 error |
+| A test writer without `owns` | 🔴 error |
+| A test writer no checker uses · a checker of test criteria with no test writer | 🟡 warning |
 
 ### 5.7 Run — `runs/RUN-NNNN/`
 
@@ -261,6 +267,12 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 | `loop` | `agent`, `loop`, `reason` (which flags it is fixing) |
 | `warning` | `message` |
 | `budget_hit` | `limit` (`loops` · `tokens`), `agent?` |
+| `tests_locked` | `agent` (the writer), `version`, `files` |
+| `tests_reopened` | `agent`, `reason` (the user's words) |
+| `tests_tampered` | `validator`, `agent`, `files` (`changed\|deleted\|added path`); that result is void |
+| `test_disputed` / `dispute_upheld` | `flag`, `criterion`, `validator?` |
+
+**`tests.lock.json`** — the locked tests, per test writer: `{version, locked, globs, commit, files: {path: sha256}, copies: {builder: commit}, history: [{version, locked, files, reason}], upheld: [{criterion, reason, flag}], reopen?: {ts, reason, flags}}`.
 
 ### 5.8 Flag — `flags.jsonl`
 
@@ -272,8 +284,9 @@ A flag is a problem raised by a validator and handed back to an agent.
 | `event` | `opened` · `resolved` · `wontfix` · `reopened` · `carried` (still failing in a later run: same flag, new `run`) |
 | `run`, `loop` | Where it happened |
 | `validator`, `agent` | Who raised it / who must fix it |
-| `criterion` | e.g. `REQ-002.b` |
-| `severity` | `error` · `warning` · `info` |
+| `criterion` | e.g. `REQ-002.b`; `locked-tests` when a builder changed locked tests; a `VAL-N` ID for a problem that belongs to no criterion |
+| `test` | On disputes: the test in question |
+| `severity` | `error` · `warning` · `info` · `dispute` (a checker thinks a locked test doesn't match its criterion; `agent` is the test writer, and only the user resolves it) |
 | `summary` | ≤ 100 chars: *why* it failed, in plain words |
 | `log` | Path into `runs/RUN-NNNN/logs/` |
 
@@ -345,3 +358,14 @@ A thread is **waiting for Claude** when its last line is a user `message`. `forg
 | `forge.py hazards` + requirement `hazards[]` | Find agents that would collide on the same files *before* the pipeline exists; Claude suggests fixes, you resolve |
 | Pre-flight: overlapping requirements on different agents (warning), open critical hazards (error) | Carries the hazard analysis into stage 2 |
 | Stable criterion IDs on edit | Validators and flags reference criteria by ID |
+
+## 11. Additions: test writers, checkers, locked tests (2026-12-06)
+
+| Change | Why |
+|---|---|
+| Board block types: **Test writer** (agent `role: tests`), **Builder**, **Checker** (validator) wired test writer → checker → builder | Whoever writes the goal posts never builds, and whoever builds never touches them |
+| `tests_by` on checkers, `forge.py tests lock` + `tests.lock.json` | Tests are hashed and copied into each builder's worktree before it starts |
+| Every checker result first verifies the hashes (`tests_tampered`, flag `locked-tests`) | A builder that edits, deletes or adds a test file gets a void result and a flag, never a pass |
+| Flag severity `dispute` + `forge.py tests uphold \| reopen` (board: Flags) | A checker can't move the goal posts either: it asks, and only the user changes the tests, with a reason the writer receives |
+| `instructions` on every block | Extra instructions for one agent or checker (limits, things to flag), word for word in its prompt |
+| Requirements editable in any status until their version is frozen; review answers matched by note text | Editing was limited to some statuses; answers typed in other notes were lost when one was saved |

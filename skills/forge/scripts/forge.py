@@ -320,18 +320,33 @@ def check_pipeline(rep, pid):
         return pipe
     agents = {a["id"]: a for a in pipe.get("agents") or []}
     vals = {x["id"]: x for x in pipe.get("validators") or []}
+    writers = {a: ag for a, ag in agents.items() if ag.get("role") == "tests"}
+    check_enum(rep, pid, "tests_review", pipe.get("tests_review", "user"), ("user", "auto"))
     for a in agents.values():
         check_enum(rep, a["id"], "model", a.get("model"), MODELS)
         check_enum(rep, a["id"], "effort", a.get("effort"), EFFORTS)
         check_enum(rep, a["id"], "role", a.get("role", "build"), ("build", "tests"))
         check_enum(rep, a["id"], "isolation", a.get("isolation", "worktree"), ("worktree", "shared"))
         check_len(rep, a["id"], "name", a.get("name"), 30)
+        check_len(rep, a["id"], "instructions", a.get("instructions"), 1500)
+    for w, ag in writers.items():
+        if not ag.get("owns"):
+            rep.err(f"{w}: a test writer needs the test files it may write (owns), so they can be locked")
     for x in vals.values():
         check_enum(rep, x["id"], "model", x.get("model"), MODELS)
         check_enum(rep, x["id"], "effort", x.get("effort"), EFFORTS)
         check_enum(rep, x["id"], "kind", x.get("kind"), V_KINDS)
+        check_len(rep, x["id"], "instructions", x.get("instructions"), 1500)
         if x.get("kind") != "review" and not x.get("command"):
             rep.err(f"{x['id']}: kind {x.get('kind')} needs a command")
+        for w in x.get("tests_by") or []:
+            if w not in writers:
+                rep.err(f"{x['id']}: runs tests by {w}, which is not a test writer")
+        if x.get("kind") == "review" and x.get("tests_by"):
+            rep.err(f"{x['id']}: a review checker reads the diff; it has no tests to take from a test writer")
+        for a in x.get("feeds") or []:
+            if a in writers:
+                rep.err(f"{x['id']}: checks {a}, a test writer. Checkers judge builders; tests change only when you reopen them")
         for c in x.get("checks") or []:
             if c not in crit:
                 rep.err(f"{x['id']}: checks {c}, which is not a criterion")
@@ -369,13 +384,23 @@ def check_pipeline(rep, pid):
     if not clash:
         rep.ok("no two agents own the same files")
 
-    tests_globs = [g for x in vals.values() for g in x.get("tests") or []]
+    tests_globs = [g for x in vals.values() for g in locked_globs(pipe, x)]
+    tests_globs += [g for ag in writers.values() for g in ag.get("owns") or []]
     leaks = [f"{a['id']}: {o}" for a in agents.values() if a.get("role", "build") == "build"
              for o in any_overlap(a.get("owns"), tests_globs)]
     rep.need(not leaks, "builders can't edit the tests that judge them"
              + (f" ({'; '.join(leaks)})" if leaks else ""))
     if not tests_globs:
-        rep.warn("no validator lists `tests` globs, so test protection can't be checked")
+        rep.warn("no checker lists test files and no test writer is wired, so test protection can't be checked")
+    unused = [w for w in writers if not any(w in (x.get("tests_by") or []) for x in vals.values())]
+    rep.need(not unused, "every test writer's tests are run by a checker"
+             + (f" ({', '.join(unused)} is not wired to one)" if unused else ""), level="warn")
+    crit_tests = {c for r in active for c in [a["id"] for a in reqs[r].get("acceptance") or [] if a.get("check") == "test"]}
+    unwritten = [x["id"] for x in vals.values() if x.get("kind") != "review" and not x.get("tests_by")
+                 and set(x.get("checks") or []) & crit_tests]
+    rep.need(not unwritten, "every checker runs tests from a test writer"
+             + (f" ({', '.join(unwritten)}: tests nobody in this pipeline writes; they must already exist, "
+                "reviewed by you)" if unwritten else ""), level="warn")
 
     free = [a for a, ag in agents.items() if ag.get("role", "build") == "build" and not ag.get("owns")]
     rep.need(not free, "every builder has a list of files it may change"
@@ -725,13 +750,14 @@ def status_info(vid=None):
     unresolved = [rid for rid, r in reqs.items() if r.get("version") == vid
                   and any(not rv.get("resolution") for rv in r.get("review") or [])]
     vcrit = {c["id"] for r in vreqs for c in r.get("acceptance") or []}
-    flags = {k: x for k, x in open_flags().items() if x.get("criterion") in vcrit}
-    run_meta = None
+    run_meta, vruns = None, set()
     for rdir in sorted(glob.glob(p("runs", "RUN-*")), reverse=True):
         ry = os.path.join(rdir, "run.yaml")
         if os.path.exists(ry) and load_yaml(ry).get("version") == vid:
-            run_meta = load_yaml(ry)
-            break
+            vruns.add(os.path.basename(rdir))
+            run_meta = run_meta or load_yaml(ry)
+    flags = {k: x for k, x in open_flags().items() if x.get("criterion") in vcrit or x.get("run") in vruns}
+    disputes = [k for k, x in flags.items() if x.get("severity") == "dispute"]
 
     vwaiting = [k for k in waiting_for_claude() if entity_version(k) == vid]
     hazards = hazard_map(vid) if vid in versions else {"open_critical": 0, "open_warning": 0, "unanalyzed": 0}
@@ -751,6 +777,9 @@ def status_info(vid=None):
         nxt = "write, review and approve requirements, then freeze " + vid
     elif n == 2:
         nxt = "design the pipeline and run pre-flight checks"
+    elif disputes:
+        nxt = (f"rule on {len(disputes)} test dispute(s) ({', '.join(disputes)}): "
+               "is the test right, or should the tests be reopened?")
     elif run_meta and run_meta.get("result") == "running":
         nxt = f"{run_meta['id']} is running"
     elif flags:
@@ -763,7 +792,8 @@ def status_info(vid=None):
             "version_status": v.get("status"), "stage": n, "stage_name": stage, "req_count": count,
             "req_total": len(vreqs), "decided": sum(1 for x in decs.values() if x.get("status") == "decided"),
             "open_decisions": open_decs, "unresolved_reviews": unresolved,
-            "open_flags": [{"id": k, **x} for k, x in flags.items()], "last_run": run_meta, "next": nxt,
+            "open_flags": [{"id": k, **x} for k, x in flags.items()], "disputes": disputes,
+            "last_run": run_meta, "next": nxt,
             "waiting_discussions": vwaiting, "usage": usage,
             "hazards": {k: hazards[k] for k in ("open_critical", "open_warning", "unanalyzed")}}
 
@@ -841,6 +871,211 @@ def max_loops(pipe, agent):
 def worktree_of(run, agent_id):
     meta = load_yaml(os.path.join(run_dir(run), "run.yaml"))
     return os.path.abspath((meta.get("worktrees") or {}).get(agent_id, "."))
+
+
+# ---------------------------------------------------------------- locked tests (the "contract")
+# A test writer turns criteria into tests before anything is built. `tests lock` hashes them and copies
+# them into every builder they judge. Each checker result first verifies the hashes in the builder's
+# worktree: a changed, deleted or added test file voids the result and opens a flag. Only the user can
+# change locked tests (`tests reopen`, with a reason that goes to the writer), so the goal posts move
+# only in the open.
+SKIP_DIRS = {".git", ".forge", ".forge-worktrees", "node_modules", "__pycache__", ".venv", "venv"}
+
+
+def glob_re(g):
+    g = g.rstrip("/") + "/**" if g.endswith("/") else g
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"; i += 3
+        elif g.startswith("**", i):
+            out += ".*"; i += 2
+        elif g[i] == "*":
+            out += "[^/]*"; i += 1
+        elif g[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(g[i]); i += 1
+    return re.compile(out + r"\Z")
+
+
+def files_matching(root, globs):
+    pats = [glob_re(g) for g in globs or []]
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
+        for name in sorted(files):
+            rel = os.path.relpath(os.path.join(d, name), root).replace(os.sep, "/")
+            if any(pt.match(rel) for pt in pats):
+                out.append(rel)
+    return out
+
+
+def sha_file(path):
+    with open(path, "rb") as fh:
+        return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+
+
+def locked_globs(pipe, x):
+    """Test files a checker relies on: its own `tests` plus whatever its test writers own."""
+    ags = {a["id"]: a for a in pipe.get("agents") or []}
+    return list(dict.fromkeys((x.get("tests") or []) + [g for w in x.get("tests_by") or [] for g in ags.get(w, {}).get("owns") or []]))
+
+
+def contract_path(run):
+    return os.path.join(run_dir(run), "tests.lock.json")
+
+
+def load_contract(run):
+    f = contract_path(run)
+    return json.load(open(f, encoding="utf-8")) if os.path.exists(f) else {}
+
+
+def save_contract(run, c):
+    with open(contract_path(run), "w", encoding="utf-8") as fh:
+        json.dump(c, fh, indent=1, ensure_ascii=False)
+
+
+def writer_criteria(pipe, wid, reqs):
+    """The test criteria a writer turns into tests: everything its checkers check (or, unwired, its requirements')."""
+    crit = criteria_index(reqs)
+    users = [x for x in pipe.get("validators") or [] if wid in (x.get("tests_by") or [])]
+    ids = [c for x in users for c in x.get("checks") or [] if c in crit and crit[c][1].get("check", "test") == "test"]
+    if not ids:
+        w = block(pipe, wid)
+        ids = [c["id"] for r in w.get("requirements") or [] if r in reqs
+               for c in reqs[r].get("acceptance") or [] if c.get("check") == "test"]
+    return list(dict.fromkeys(ids)), users
+
+
+def lock_tests(run, wid):
+    pipe = snapshot(run)
+    w = block(pipe, wid)
+    if w.get("role") != "tests":
+        die(f"{wid} is not a test writer")
+    wroot = worktree_of(run, wid)
+    if wroot != os.path.abspath(".") and git("status", "--porcelain", cwd=wroot):
+        git("add", "-A", cwd=wroot)
+        git("commit", "-qm", f"forge: tests written by {wid}", cwd=wroot)
+    files = files_matching(wroot, w.get("owns"))
+    if not files:
+        die(f"{wid} wrote no files matching {', '.join(w.get('owns') or [])}; nothing to lock")
+    c = load_contract(run)
+    prev = c.get(wid) or {}
+    n = (prev.get("version") or 0) + 1
+    entry = {"version": n, "locked": now(), "globs": w.get("owns"), "commit": git("rev-parse", "HEAD", cwd=wroot),
+             "files": {f: sha_file(os.path.join(wroot, f)) for f in files},
+             "history": (prev.get("history") or []) + [{"version": n, "locked": now(), "files": len(files),
+                                                         "reason": (prev.get("reopen") or {}).get("reason")}],
+             "upheld": prev.get("upheld") or [], "copies": {}}
+    # every builder a checker of these tests judges gets exactly these files, committed in its worktree
+    for x in pipe.get("validators") or []:
+        if wid not in (x.get("tests_by") or []):
+            continue
+        for b in x.get("feeds") or []:
+            broot = worktree_of(run, b)
+            if broot == wroot:
+                continue
+            for stale in set(files_matching(broot, w.get("owns"))) - set(files):
+                os.remove(os.path.join(broot, stale))
+            for f in files:
+                dst = os.path.join(broot, f)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(os.path.join(wroot, f), dst)
+            if broot != os.path.abspath(".") and git("status", "--porcelain", cwd=broot):
+                git("add", "-A", "--", *[g for g in w.get("owns") or []], cwd=broot)
+                git("commit", "-qm", f"forge: locked tests v{n} from {wid}", cwd=broot)
+            entry["copies"][b] = git("rev-parse", "HEAD", cwd=broot) if broot != os.path.abspath(".") else None
+    c[wid] = entry
+    save_contract(run, c)
+    emit(run, "tests_locked", agent=wid, version=n, files=len(files))
+    return entry
+
+
+def contract_breaks(run, pipe, x, agent):
+    """Locked test files that differ in the agent's worktree, as 'changed|deleted|added path'."""
+    c = load_contract(run)
+    root = worktree_of(run, agent)
+    out = []
+    for wid in x.get("tests_by") or []:
+        e = c.get(wid)
+        if not e:
+            die(f"{wid}'s tests aren't locked yet: run `forge.py tests lock {run} {wid}` before {x['id']}")
+        now_files = set(files_matching(root, e["globs"]))
+        for f, h in e["files"].items():
+            if f not in now_files:
+                out.append(f"deleted {f}")
+            elif sha_file(os.path.join(root, f)) != h:
+                out.append(f"changed {f}")
+        out += [f"added {f}" for f in sorted(now_files - set(e["files"]))]
+    return out
+
+
+def cmd_tests(a):
+    need_ledger()
+    run = a.run
+    pipe = snapshot(run)
+    if a.action == "lock":
+        if not a.agent:
+            die("which test writer? forge.py tests lock RUN AG-N")
+        e = lock_tests(run, a.agent)
+        print(f"{a.agent}: tests locked · v{e['version']} · {len(e['files'])} file(s)")
+        for f in e["files"]:
+            print(f"  {f}")
+        if e["copies"]:
+            print("Copied to: " + ", ".join(e["copies"]))
+        return
+    if a.action == "reopen":
+        if not a.agent or not a.reason:
+            die("forge.py tests reopen RUN AG-N --reason \"the user's words\" [--flags FLAG-…]")
+        reopen_tests(run, a.agent, a.reason, a.flags)
+        print(f"{a.agent}: tests reopened. Render its prompt (forge.py prompt {run} {a.agent}), run it, then lock again.")
+        return
+    if a.action == "uphold":
+        if not a.flags:
+            die("forge.py tests uphold RUN --flags FLAG-… [--reason …]")
+        for fid in a.flags:
+            uphold_dispute(run, fid, a.reason)
+        print(f"Upheld: {', '.join(a.flags)}. The builder must now satisfy those tests.")
+        return
+    c = load_contract(run)
+    writers = [x for x in pipe.get("agents") or [] if x.get("role") == "tests"]
+    if not writers:
+        print("No test writers in this pipeline.")
+    for w in writers:
+        e = c.get(w["id"])
+        state = "reopened: " + e["reopen"]["reason"] if e and e.get("reopen") else \
+            f"locked v{e['version']} · {len(e['files'])} file(s)" if e else "not locked yet"
+        print(f"{w['id']} {w.get('name', '')}: {state}")
+    disputes = {k: v for k, v in open_flags(run).items() if v.get("severity") == "dispute"}
+    for k, v in disputes.items():
+        print(f"  {ICON['warn']} {k} dispute on {v.get('criterion')}: {v.get('summary')}")
+
+
+def reopen_tests(run, wid, reason, flags=None):
+    c = load_contract(run)
+    e = c.setdefault(wid, {"version": 0, "history": [], "files": {}, "upheld": []})
+    e["reopen"] = {"ts": now(), "reason": reason, "flags": flags or []}
+    save_contract(run, c)
+    for fid in flags or []:
+        append_jsonl(p("flags.jsonl"), {"id": fid, "event": "resolved", "run": run, "note": "tests reopened: " + reason, "ts": now()})
+        emit(run, "flag_resolved", flag=fid)
+    emit(run, "tests_reopened", agent=wid, reason=reason)
+
+
+def uphold_dispute(run, fid, reason=None):
+    st = flag_state().get(fid)
+    if not st or st.get("severity") != "dispute":
+        die(f"{fid} is not a test dispute")
+    c = load_contract(run)
+    e = c.get(st.get("agent")) or next(iter(c.values()), None)
+    if e is None:
+        die(f"{run} has no locked tests")
+    e.setdefault("upheld", []).append({"criterion": st.get("criterion"), "reason": reason, "flag": fid})
+    save_contract(run, c)
+    append_jsonl(p("flags.jsonl"), {"id": fid, "event": "resolved", "run": run, "note": "upheld: the test stands"
+                                    + (f" ({reason})" if reason else ""), "ts": now()})
+    emit(run, "dispute_upheld", flag=fid, criterion=st.get("criterion"))
 
 
 def cmd_run_start(a):
@@ -922,6 +1157,17 @@ def fmt_req(r, only=None):
     return "\n".join(lines) + "\n"
 
 
+def instructions_md(b):
+    """The user's extra instructions for one block (free text, plus the older `directives` list)."""
+    lines = [f"- {x}" for x in b.get("directives") or []]
+    txt = (b.get("instructions") or "").strip()
+    if not lines and not txt:
+        return ""
+    return ("\n## Extra instructions from the user\n\nThe user wrote these for this block. Follow them exactly; "
+            "they take precedence over the defaults above.\n\n" + ("\n".join(lines) + "\n\n" if lines else "")
+            + (txt + "\n" if txt else ""))
+
+
 def cmd_prompt(a):
     need_ledger()
     pipe = snapshot(a.run)
@@ -929,55 +1175,84 @@ def cmd_prompt(a):
     ev = events(a.run)
     reqs = requirements()
     d = run_dir(a.run)
+    crit = criteria_index(reqs)
+    contract = load_contract(a.run)
     if b["id"].startswith("AG-"):
         loop = 1 + sum(1 for e in ev if e["kind"] == "agent_started" and e.get("agent") == b["id"])
         ml = max_loops(pipe, b)
         if loop > ml:
             die(f"{b['id']} already used {ml}/{ml} loops")
         role = b.get("role", "build")
-        flags = open_flags(a.run, b["id"])
-        flag_txt = ""
-        if flags:
-            flag_txt = "\n## Fix these first (from the previous loop)\n\n" + "\n".join(
-                f"- **{k}** {x.get('criterion')}: {x.get('summary')} — log: `{x.get('log')}`"
-                for k, x in flags.items()) + "\n\nThe work from earlier loops is already in your worktree; " \
-                "read `git log` and the diff before changing anything.\n"
-        tests_note = ""
-        if role == "build":
-            tg = [g for x in pipe.get("validators") or [] if b["id"] in (x.get("feeds") or [])
-                  for g in x.get("tests") or []]
+        common = {"agent_id": b["id"], "agent_name": b.get("name", ""), "run_id": a.run, "loop": loop,
+                  "max_loops": ml, "worktree": worktree_of(a.run, b["id"]),
+                  "owns": ", ".join(f"`{g}`" for g in b.get("owns") or ["(anything)"]),
+                  "instructions": instructions_md(b)}
+        if role == "tests":
+            ids, users = writer_criteria(pipe, b["id"], reqs)
+            by_req = {}
+            for c in ids:
+                by_req.setdefault(crit[c][0], []).append(c)
+            e = contract.get(b["id"]) or {}
+            change = ""
+            if e.get("reopen"):
+                change = ("\n## The user reopened your tests\n\nYour tests are locked at version "
+                          f"{e.get('version')}. The user asked for this change, in their words:\n\n> {e['reopen']['reason']}\n\n"
+                          "Change only what this asks for. Everything else stays exactly as locked.\n")
+            cmds = sorted({x.get("command") for x in users if x.get("command")})
+            text = render("tests-prompt.md", {**common,
+                "requirements": "\n".join(fmt_req(reqs[r], only=set(cs)) for r, cs in by_req.items()),
+                "commands": "\n".join(f"- `{c}`" for c in cmds) or "- (no command yet: name the tests so any runner finds them)",
+                "change": change})
+        else:
+            held = disputed_criteria(a.run)
+            flags = {k: x for k, x in open_flags(a.run, b["id"]).items()
+                     if x.get("severity") != "dispute" and x.get("criterion") not in held}
+            flag_txt = ""
+            if flags:
+                flag_txt = "\n## Fix these first (from the previous loop)\n\n" + "\n".join(
+                    f"- **{k}** {x.get('criterion')}: {x.get('summary')} — log: `{x.get('log')}`"
+                    for k, x in flags.items()) + "\n\nThe work from earlier loops is already in your worktree; " \
+                    "read `git log` and the diff before changing anything.\n"
+            mine = [x for x in pipe.get("validators") or [] if b["id"] in (x.get("feeds") or [])]
+            tg = [g for x in mine for g in locked_globs(pipe, x)]
+            tests_note = ""
             if tg:
-                tests_note = f"\n- Tests ({', '.join(f'`{g}`' for g in tg)}) judge your work. Don't edit them; " \
-                             "if you think a test is wrong, say so in `questions`."
-        text = render("agent-prompt.md", {
-            "agent_id": b["id"], "agent_name": b.get("name", ""),
-            "role_label": "test-writing" if role == "tests" else "builder",
-            "run_id": a.run, "loop": loop, "max_loops": ml,
-            "worktree": worktree_of(a.run, b["id"]),
-            "owns": ", ".join(f"`{g}`" for g in b.get("owns") or ["(anything)"]),
-            "tests_note": tests_note,
-            "requirements": "\n".join(fmt_req(reqs[r]) for r in b.get("requirements") or [] if r in reqs),
-            "directives": ("\n## The user's directives\n\n" + "\n".join(f"- {x}" for x in b["directives"]) + "\n")
-            if b.get("directives") else "",
-            "flags": flag_txt,
-        })
+                tests_note = (f"\n- Tests ({', '.join(f'`{g}`' for g in dict.fromkeys(tg))}) are **locked**: Forge hashed them "
+                              "before you started. Changing, deleting or adding a file there voids the check and sends you back "
+                              "with a flag. If you think a test is wrong, explain it in `questions`; only the user can change it.")
+                locked = sorted({f for x in mine for w in x.get("tests_by") or [] for f in (contract.get(w) or {}).get("files", {})})
+                if locked:
+                    tests_note += "\n- Run them yourself before you finish: they are already in your worktree (" + \
+                                  ", ".join(f"`{f}`" for f in locked[:8]) + (" …" if len(locked) > 8 else "") + ")."
+            text = render("agent-prompt.md", {**common, "role_label": "builder", "tests_note": tests_note,
+                "requirements": "\n".join(fmt_req(reqs[r]) for r in b.get("requirements") or [] if r in reqs),
+                "flags": flag_txt})
         out = os.path.join(d, "prompts", f"{b['id']}-loop{loop}.md")
         emit(a.run, "agent_started", agent=b["id"], loop=loop)
     else:
         n = 1 + sum(1 for e in ev if e["kind"] == "validator_started" and e.get("validator") == b["id"])
         agent = (b.get("feeds") or ["."])[0]
-        crit = criteria_index(reqs)
         lines = [f"- **{c}** {crit[c][1]['text']}" for c in b.get("checks") or [] if c in crit]
         log_rel = f"runs/{a.run}/logs/{b['id']}-{n}.txt"
         how = (f"Run this command in the worktree:\n\n```bash\n{b['command']}\n```"
                if b.get("command") else
                "Read the diff of the worktree's branch against its base commit and judge each criterion.")
+        locked = ""
+        if b.get("tests_by"):
+            upheld = [u.get("criterion") for w in b["tests_by"] for u in (contract.get(w) or {}).get("upheld") or []]
+            locked = ("\n## The tests are locked\n\nThey were written from the criteria by "
+                      + ", ".join(b["tests_by"]) + " before anything was built, and Forge checks their hashes. "
+                      "Don't edit them, and don't judge the code by anything they don't test.\n\n"
+                      "If a test does **not** match its criterion (it asks for more, less or something else than the "
+                      "criterion says), don't fail the builder for it: put it in `disputes`. The user decides.\n"
+                      + (f"\nThe user already ruled these tests are right; don't dispute them again: {', '.join(upheld)}\n" if upheld else ""))
         text = render("validator-prompt.md", {
             "validator_id": b["id"], "validator_name": b.get("name", ""),
             "kind": ("an " if b.get("kind") in ("e2e", "integration") else "a ") + str(b.get("kind")),
             "run_id": a.run, "worktree": worktree_of(a.run, agent),
             "log_path": os.path.abspath(p(log_rel)), "log_rel": log_rel,
-            "criteria": "\n".join(lines), "how": how})
+            "criteria": "\n".join(lines), "how": how, "locked": locked,
+            "instructions": instructions_md(b)})
         out = os.path.join(d, "prompts", f"{b['id']}-{n}.md")
         emit(a.run, "validator_started", validator=b["id"])
     with open(out, "w", encoding="utf-8") as fh:
@@ -1006,27 +1281,55 @@ def tokens_used(ev):
     return sum(e.get("tokens") or 0 for e in ev if e["kind"] == "agent_finished")
 
 
+LOCK_FLAG = "locked-tests"  # criterion of the flag a builder gets for touching locked tests
+
+
+def disputed_criteria(run):
+    return {v.get("criterion") for v in open_flags(run).values() if v.get("severity") == "dispute"}
+
+
 def cmd_validator_result(a):
     need_ledger()
     pipe = snapshot(a.run)
     x = block(pipe, a.validator)
     with open(a.file, encoding="utf-8") as fh:
         res = json.load(fh)
-    failed = [f for f in res.get("failed") or [] if f.get("severity", "error") == "error"]
-    warned = [f for f in res.get("failed") or [] if f.get("severity") == "warning"]
-    passed = list(res.get("passed") or [])
     agent = (x.get("feeds") or [None])[0]
     ev = events(a.run)
     loop = sum(1 for e in ev if e["kind"] == "agent_started" and e.get("agent") == agent)
+    breaks = contract_breaks(a.run, pipe, x, agent) if x.get("tests_by") else []
+    disputes = []
+    if breaks:
+        # results from tests that were changed say nothing about the criteria: keep none of them
+        restore = (load_contract(a.run).get((x.get("tests_by") or [""])[0]) or {}).get("copies", {}).get(agent)
+        emit(a.run, "tests_tampered", validator=x["id"], agent=agent, files=breaks)
+        failed = [{"criterion": LOCK_FLAG, "severity": "error",
+                   "summary": ("Locked tests changed: " + ", ".join(breaks))[:100]
+                   + (f" · restore: git checkout {restore[:10]} -- <files>" if restore else "")}]
+        warned, passed = [], []
+    else:
+        failed = [f for f in res.get("failed") or [] if f.get("severity", "error") == "error"]
+        warned = [f for f in res.get("failed") or [] if f.get("severity") == "warning"]
+        passed = list(res.get("passed") or [])
+        if x.get("tests_by"):
+            disputes = [d for d in res.get("disputes") or [] if d.get("criterion")]
+        # a disputed test doesn't send the builder after it: the user rules first
+        held = {d["criterion"] for d in disputes} | disputed_criteria(a.run)
+        failed = [f for f in failed if f["criterion"] not in held]
+        warned = [f for f in warned if f["criterion"] not in held]
     emit(a.run, "validator_result", validator=x["id"], passed=passed,
-         failed=[f["criterion"] for f in failed], warned=[f["criterion"] for f in warned], log=res.get("log"))
+         failed=[f["criterion"] for f in failed], warned=[f["criterion"] for f in warned],
+         disputed=[d["criterion"] for d in disputes] or None, void=True if breaks else None, log=res.get("log"))
     # An open flag on the same criterion is the same problem, even if an earlier run raised it:
     # carry it into this run instead of opening a duplicate, so its history stays in one place.
-    checked = set(x.get("checks") or [])
-    current = {v.get("criterion"): k for k, v in open_flags().items() if v.get("criterion") in checked}
+    checked = set(x.get("checks") or []) | {x["id"]}
+    current = {v.get("criterion"): k for k, v in open_flags().items() if v.get("severity") != "dispute"
+               and (v.get("criterion") in checked
+                    or (v.get("criterion") == LOCK_FLAG and v.get("agent") == agent and v.get("run") == a.run))}
+    reported = {f["criterion"] for f in failed + warned}
     for crit_id, fid in current.items():
         st = flag_state()[fid]
-        if st.get("run") != a.run and crit_id in {f["criterion"] for f in failed + warned}:
+        if st.get("run") != a.run and crit_id in reported:
             append_jsonl(p("flags.jsonl"), {"id": fid, "event": "carried", "run": a.run, "loop": loop,
                                             "validator": x["id"], "agent": agent, "ts": now()})
             emit(a.run, "flag_carried", flag=fid)
@@ -1037,19 +1340,34 @@ def cmd_validator_result(a):
         append_jsonl(p("flags.jsonl"), {
             "id": fid, "event": "opened", "run": a.run, "loop": loop, "validator": x["id"], "agent": agent,
             "criterion": f["criterion"], "severity": f.get("severity", "error"),
-            "summary": f.get("summary", "")[:100], "log": res.get("log"), "ts": now()})
+            "summary": f.get("summary", "")[:160], "log": res.get("log"), "ts": now()})
         emit(a.run, "flag_opened", flag=fid)
+    open_disputes = disputed_criteria(a.run)
+    for d in disputes:
+        if d["criterion"] in open_disputes:
+            continue
+        fid = next_id("flag")
+        append_jsonl(p("flags.jsonl"), {
+            "id": fid, "event": "opened", "run": a.run, "loop": loop, "validator": x["id"],
+            "agent": (x.get("tests_by") or [None])[0], "criterion": d["criterion"], "severity": "dispute",
+            "test": d.get("test"), "summary": (d.get("reason") or "")[:160], "log": res.get("log"), "ts": now()})
+        emit(a.run, "flag_opened", flag=fid)
+        emit(a.run, "test_disputed", flag=fid, criterion=d["criterion"], validator=x["id"])
     for crit_id, fid in current.items():
-        if crit_id in passed:
+        fixed = crit_id in passed if crit_id not in (LOCK_FLAG, x["id"]) else (not breaks and crit_id not in reported)
+        if fixed:
             append_jsonl(p("flags.jsonl"), {"id": fid, "event": "resolved", "run": a.run, "loop": loop, "ts": now()})
             emit(a.run, "flag_resolved", flag=fid)
 
-    remaining = {k: v for k, v in open_flags(a.run, agent).items() if v.get("severity") == "error"}
+    held = disputed_criteria(a.run)
+    remaining = {k: v for k, v in open_flags(a.run, agent).items()
+                 if v.get("severity") == "error" and v.get("criterion") not in held}
     ml = max_loops(pipe, block(pipe, agent))
     max_tok = (pipe.get("budget") or {}).get("max_tokens") or config().get("budget", {}).get("max_tokens")
     used = tokens_used(events(a.run))
+    mine = held & set(x.get("checks") or [])
     if not remaining:
-        verdict = "DONE"
+        verdict = "WAIT" if mine else "DONE"
     elif max_tok and used >= max_tok:
         verdict = "BUDGET"
         emit(a.run, "budget_hit", limit="tokens", agent=agent)
@@ -1062,6 +1380,11 @@ def cmd_validator_result(a):
     print(f"{agent}: {verdict} · loop {loop}/{ml} · passed {len(passed)} · failed {len(failed)}"
           + (f" · warnings {len(warned)}" if warned else "")
           + (f" · open {', '.join(sorted(remaining))}" if remaining else ""))
+    if breaks:
+        print(f"{ICON['fail']} {agent} changed locked tests ({', '.join(breaks)}): this result is void.")
+    if mine:
+        print(f"{ICON['warn']} Test dispute(s) on {', '.join(sorted(mine))}: ask the user whether the test is right "
+              f"(forge.py tests uphold) or the tests must change (forge.py tests reopen). Don't loop on those criteria.")
 
 
 def cmd_run_finish(a):
@@ -1095,9 +1418,10 @@ def cmd_run_finish(a):
     opened = sorted(fs)
     resolved = sorted(k for k, v in fs.items() if v["status"] == "resolved")
     still_open = sorted(k for k, v in fs.items() if v["status"] == "open")
+    disputes_open = [k for k in still_open if fs[k].get("severity") == "dispute"]
     if any(e["kind"] == "budget_hit" for e in ev) and any(x["result"] == "fail" for x in agents):
         result = "budget"
-    elif any(x["result"] == "fail" for x in agents):
+    elif any(x["result"] == "fail" for x in agents) or disputes_open:
         result = "fail"
     else:
         result = "pass"
@@ -1109,6 +1433,13 @@ def cmd_run_finish(a):
         if ag["tokens"]:
             by_model[spec["model"]] = by_model.get(spec["model"], 0) + ag["tokens"]
     total = sum(by_model.values()) if by_model else None
+    contract = load_contract(a.run)
+    tampered = [e for e in ev if e["kind"] == "tests_tampered"]
+    if contract:
+        meta["tests"] = {w: {"version": e.get("version"), "files": len(e.get("files") or {}),
+                             "reopened": [h["reason"] for h in e.get("history") or [] if h.get("reason")],
+                             "upheld": len(e.get("upheld") or [])} for w, e in contract.items()}
+        meta["tests_tampered"] = len(tampered)
     meta.update({"ended": ended, "duration_s": dur, "result": result, "agents": agents, "validators": vals,
                  "flags": {"opened": opened, "resolved": resolved, "still_open": still_open},
                  "tokens": {"total": total, "by_model": by_model or None}})
@@ -1141,6 +1472,12 @@ def cmd_run_finish(a):
         print("\n| Open flag | Criterion | Why |\n|---|---|---|")
         for k in still_open:
             print(f"| {k} | {fs[k].get('criterion')} | {fs[k].get('summary')} |")
+    for w, e in contract.items():
+        ro = [h["reason"] for h in e.get("history") or [] if h.get("reason")]
+        print(f"\nTests by {w}: locked v{e.get('version')} · {len(e.get('files') or {})} file(s)"
+              + (f" · reopened {len(ro)}× by you ({'; '.join(ro)})" if ro else " · never changed"))
+    if tampered:
+        print(f"{ICON['warn']} Locked tests were changed {len(tampered)}× during the run; those results were thrown away.")
     branches = [f"forge/{a.run}/{ag['id']}" for ag in pipe.get("agents") or []
                 if meta["worktrees"].get(ag["id"]) not in (".", None)]
     if branches:
@@ -1171,6 +1508,11 @@ def main():
     s.set_defaults(fn=cmd_event)
     s = sub.add_parser("validator-result"); s.add_argument("run"); s.add_argument("validator")
     s.add_argument("file"); s.set_defaults(fn=cmd_validator_result)
+    s = sub.add_parser("tests", help="locked tests of a run: status, lock, reopen, uphold")
+    s.add_argument("run"); s.add_argument("action", nargs="?", default="status", choices=("status", "lock", "reopen", "uphold"))
+    s.add_argument("agent", nargs="?"); s.add_argument("--reason")
+    s.add_argument("--flags", type=lambda v: [x.strip() for x in v.split(",") if x.strip()])
+    s.set_defaults(fn=cmd_tests)
     s = sub.add_parser("hazards", help="file overlaps and dependency problems between requirements")
     s.add_argument("version", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_hazards)
     s = sub.add_parser("discuss", help="read or add to a discussion on a requirement or decision")

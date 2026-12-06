@@ -6,7 +6,7 @@ User-in-the-loop development with Claude Code. You make the decisions; Claude re
 |---|---|---|
 | 0 · Strategy | Answer a short interview, choose between options | Lays out options with pros and cons |
 | 1 · Prerequisites | Write requirements, answer review notes, approve | Reviews as a peer, proposes acceptance criteria |
-| 2 · Pipeline | Place agents and validators, pick model and effort | Runs pre-flight checks |
+| 2 · Pipeline | Place test writers, builders and checkers, pick model and effort | Runs pre-flight checks |
 | 3 · Run | Start the run, decide what to do with failures | Orchestrates build → validate loops within budget |
 
 ## Try the board (no tokens spent)
@@ -23,6 +23,8 @@ On the board:
 - The overview shows **tokens per run and per version**, against an optional version budget.
 - The pipeline canvas scrolls. Drag empty space to pan.
 - Requirements can have a **group**, a **suggested model** (pre-flight warns on a mismatch) and **hazards**. Requirements → **Dependency map** shows which requirements expect to change the same files.
+- The pipeline has three blocks: a **test writer** turns the criteria into tests before anything is built, Forge **locks** them, **builders** can't change them, and **checkers** run them. If a checker thinks a test is wrong, it asks you (Flags → *The test is right* / *Reopen tests*). Every block takes **extra instructions**.
+- Requirements stay editable until their version is frozen. Discussions start collapsed.
 - Press `?` for keyboard shortcuts: `n` new requirement, `j`/`k`/`e`/`a` to move through, edit and approve requirements, `g`+letter to switch views, `Ctrl+S` to save a pipeline.
 
 ## Use the skill in any Claude Code session

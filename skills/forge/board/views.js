@@ -148,6 +148,9 @@ function hintChip(r, agentModel) {
     off ? h('span', { class: 'i' }, '!') : null, `${mh.model}${mh.effort ? ' · ' + mh.effort : ''}`);
 }
 
+// requirements change freely (whatever their status) until their version is frozen
+const reqEditable = (r) => D().versions[r.version]?.status === 'planning';
+
 function viewRequirements() {
   const v = version();
   const all = reqsOf(UI.version);
@@ -210,7 +213,7 @@ function reqRow(r) {
   const open = UI.open.has(r.id);
   const unresolved = (r.review || []).filter((x) => !x.resolution).length;
   const v = version();
-  const canEdit = ['draft', 'reviewed', 'approved'].includes(r.status);
+  const canEdit = reqEditable(r);
   const crit = new Map(openFlags().map((f) => [f.criterion, f]));
   const z = hazardsFor(r.id);
   const toggle = () => { open ? UI.open.delete(r.id) : UI.open.add(r.id); UI.reqCursor = r.id; render(); };
@@ -243,10 +246,11 @@ function reqRow(r) {
           : h('span', { class: 'muted' }, '—'))),
       (r.touches || []).length ? [h('div', { class: 'subhead' }, 'Expected files'), h('div', { class: 'row wrap' }, r.touches.map((t) => h('span', { class: 'chip outline mono' }, t)))] : null,
       z.rec.length || z.det.length || z.dep.length ? [h('div', { class: 'subhead' }, 'Hazards'), hazardList(r, z)] : null,
-      (r.review || []).length ? [h('div', { class: 'subhead' }, 'Peer review'), r.review.map((n, i) => reviewNote(r, n, i))] : null,
+      (r.review || []).length ? reviewSection(r) : null,
       discussionPanel(r.id),
       h('div', { class: 'row', style: { marginTop: '14px' } },
-        canEdit ? h('button', { class: 'btn sm', title: 'e', onclick: () => editRequirement(r) }, 'Edit') : null,
+        canEdit ? h('button', { class: 'btn sm', title: 'e', onclick: () => editRequirement(r) }, 'Edit')
+          : h('span', { class: 'small muted', title: 'Requirements can change until their version is frozen' }, `🔒 Locked: ${r.version} is ${D().versions[r.version]?.status}`),
         ['draft', 'reviewed'].includes(r.status) ? h('button', { class: 'btn sm primary', disabled: unresolved > 0 || z.rec.some((x) => x.req === r.id && x.level === 'critical' && !x.resolution),
           title: unresolved ? 'Resolve the review notes first' : 'a',
           onclick: () => api('/api/requirement/status', { id: r.id, status: 'approved' }, `${r.id} approved`) }, 'Approve') : null,
@@ -342,19 +346,52 @@ function viewHazardMap(all, hz) {
 }
 
 const NOTE_ICON = { question: ['?', 'var(--accent)'], risk: ['!', 'var(--warn-ink)'], suggestion: ['✦', 'var(--ink-2)'] };
+const noteKey = (r, i) => `${r.id}#${i}`;
+// an answer typed but not saved yet (it survives redraws, so saving one note never wipes another)
+function unsavedNotes(r) {
+  return (r.review || []).map((n, i) => [n, i]).filter(([n, i]) => {
+    const d = UI.reviewDraft[noteKey(r, i)];
+    return d != null && d.trim() !== (n.resolution || '').trim();
+  });
+}
+
+async function saveAnswer(r, n, i) {
+  const key = noteKey(r, i);
+  const ok = await api('/api/review/resolve', { id: r.id, index: i, note: n.note, resolution: UI.reviewDraft[key] ?? n.resolution ?? '' }, 'Answer saved');
+  if (ok) { delete UI.reviewDraft[key]; UI.reviewEditing.delete(key); render(); }
+  return ok;
+}
+
+function reviewSection(r) {
+  const unsaved = unsavedNotes(r);
+  return [h('div', { class: 'section-title', style: { margin: '16px 0 6px' } },
+    h('h3', { class: 'grow' }, 'Peer review'),
+    unsaved.length ? h('span', { class: 'small', style: { color: 'var(--warn-ink)' } }, `${unsaved.length} unsaved`) : null,
+    unsaved.length > 1 ? h('button', { class: 'btn sm primary', onclick: async () => {
+      for (const [n, i] of unsaved) if (!await saveAnswer(r, n, i)) return;
+    } }, 'Save all answers') : null),
+  r.review.map((n, i) => reviewNote(r, n, i))];
+}
+
 function reviewNote(r, n, i) {
   const [icon, color] = NOTE_ICON[n.kind] || ['•', 'var(--muted)'];
-  const input = h('input', { class: 'input', placeholder: 'Your answer…', value: n.resolution || '' });
-  const save = () => api('/api/review/resolve', { id: r.id, index: i, resolution: input.value }, 'Answer saved');
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
-  return h('div', { class: 'note' },
+  const key = noteKey(r, i);
+  const draft = UI.reviewDraft[key];
+  const dirty = draft != null && draft.trim() !== (n.resolution || '').trim();
+  const input = h('input', { class: 'input', placeholder: 'Your answer…', value: draft ?? n.resolution ?? '',
+    oninput: (e) => { UI.reviewDraft[key] = e.target.value; } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveAnswer(r, n, i); });
+  const editing = !n.resolution || dirty || UI.reviewEditing.has(key);
+  return h('div', { class: 'note', 'data-note': key },
     h('span', { style: { color, fontWeight: 700, textAlign: 'center' }, title: n.kind }, icon),
     h('div', null,
       h('div', null, h('span', { class: 'small muted' }, n.kind + ' · '), n.note),
-      n.resolution
-        ? h('div', { class: 'row resolution' }, h('span', { class: 'resolved grow' }, '✓ ', n.resolution),
-          h('button', { class: 'btn sm ghost', onclick: (e) => { e.currentTarget.parentNode.replaceWith(h('div', { class: 'row resolution' }, input, h('button', { class: 'btn sm', onclick: save }, 'Save'))); input.focus(); } }, 'Change'))
-        : h('div', { class: 'row resolution' }, input, h('button', { class: 'btn sm', onclick: save }, 'Save'))));
+      editing
+        ? h('div', { class: 'row resolution' }, input,
+          n.resolution ? h('button', { class: 'btn sm ghost', onclick: () => { delete UI.reviewDraft[key]; UI.reviewEditing.delete(key); render(); } }, 'Cancel') : null,
+          h('button', { class: 'btn sm' + (dirty ? ' primary' : ''), onclick: () => saveAnswer(r, n, i) }, 'Save'))
+        : h('div', { class: 'row resolution' }, h('span', { class: 'resolved grow' }, '✓ ', n.resolution),
+          h('button', { class: 'btn sm ghost', onclick: () => { UI.reviewEditing.add(key); render(); $(`[data-note="${key}"] input`)?.focus(); } }, 'Change'))));
 }
 
 function editRequirement(r) {
@@ -490,13 +527,15 @@ function viewFlags() {
       list.flatMap((f) => {
         const runs = [...new Set(f.history.map((e) => e.run).filter(Boolean))];
         const row = h('tr', { class: 'click', 'data-id': f.id, onclick: () => { UI.flagOpen = UI.flagOpen === f.id ? null : f.id; render(); } },
-          h('td', { class: 'mono nolink' }, f.id), h('td', null, chip(FLAG_STATE[f.status] || 'idle', f.status)),
+          h('td', { class: 'mono nolink' }, f.id), h('td', null, chip(FLAG_STATE[f.status] || 'idle', f.status),
+            f.severity === 'dispute' ? [' ', chip('warn', f.status === 'open' ? 'Needs you' : 'dispute')] : null),
           h('td', null, h('div', { class: 'mono' }, f.criterion), h('div', { class: 'small muted' }, reqTitle(f.criterion))),
           h('td', null, f.summary), h('td', { class: 'mono' }, f.agent || ''),
           h('td', null, runs.map((r, i) => [i ? ' ' : null, r])),
           h('td', { class: 'small muted' }, rel(f.opened_ts)));
         if (UI.flagOpen !== f.id) return [row];
         return [row, h('tr', null, h('td', { colspan: 7, style: { background: 'var(--sunken)' } },
+          f.severity === 'dispute' && f.status === 'open' ? disputeBox(f) : null,
           h('div', { class: 'subhead', style: { marginTop: 0 } }, 'History'),
           f.history.map((e) => h('div', { class: 'row small', style: { padding: '3px 0' } },
             h('span', { class: 'muted', style: { width: '150px' } }, new Date(e.ts).toLocaleString()),
@@ -506,6 +545,24 @@ function viewFlags() {
           f.log ? h('div', { class: 'small', style: { marginTop: '8px' } }, h('span', { class: 'muted' }, 'Log: '), h('span', { class: 'mono' }, f.log)) : null))];
       })))
       : h('div', { class: 'empty' }, UI.flagFilter === 'open' ? 'No open flags. Everything validated is passing.' : 'No flags match.'));
+}
+
+// A checker thinks a locked test doesn't match its criterion. Only the user can move the goal posts.
+function disputeBox(f) {
+  const why = h('input', { class: 'input', placeholder: 'Your reason (required to reopen; the test writer gets these words)', value: UI.disputeWhy?.[f.id] || '',
+    oninput: (e) => { (UI.disputeWhy = UI.disputeWhy || {})[f.id] = e.target.value; } });
+  const crit = criteriaOf(D().requirements[f.criterion?.split('.')[0]]?.version || UI.version).find((c) => c.id === f.criterion);
+  return h('div', { class: 'card', style: { margin: '0 0 12px', borderColor: 'var(--warn)' } },
+    h('div', { class: 'subhead', style: { marginTop: 0 } }, 'Is the test right?'),
+    h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Criterion: '), h('b', { class: 'mono' }, f.criterion), ' ', crit?.text || ''),
+    f.test ? h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Test: '), h('span', { class: 'mono' }, f.test)) : null,
+    h('div', { class: 'small' }, h('span', { class: 'muted' }, `${f.validator} says: `), f.summary),
+    h('div', { class: 'small muted', style: { margin: '8px 0' } }, 'Until you decide, the builder isn’t sent after this criterion.'),
+    why,
+    h('div', { class: 'row', style: { marginTop: '8px' } },
+      h('button', { class: 'btn sm', onclick: () => api('/api/tests/uphold', { flag: f.id, reason: why.value }, 'Upheld: the builder must meet this test') }, 'The test is right'),
+      h('button', { class: 'btn sm primary', onclick: () => api('/api/tests/reopen', { flag: f.id, reason: why.value }, (r) => `${r.agent}'s tests reopened`) }, `Reopen ${f.agent}'s tests`),
+      h('span', { class: 'small muted grow' }, 'Then tell Claude to continue the run.')));
 }
 
 // ---------------------------------------------------------------- discussions
@@ -548,14 +605,22 @@ function md(text) {
 function discussionPanel(id, readOnly) {
   const d = D(); const t = threadOf(id); const ask = d.asking?.[id]; const cli = d.discuss?.cli;
   const busy = !!ask?.since; const waiting = waitingOn(id);
-  const expanded = t.length || UI.discOpen?.has(id);
-  const title = h('div', { class: 'section-title', style: { margin: '16px 0 6px' } },
-    h('h3', { class: 'grow' }, 'Discussion with Claude'),
-    t.length ? h('span', { class: 'small muted' }, `${t.length} message(s) · kept in the ledger`) : null);
+  const expanded = UI.discOpen.has(id);
+  const last = t[t.length - 1];
+  const toggle = () => { expanded ? UI.discOpen.delete(id) : UI.discOpen.add(id); render(); };
+  const title = h('div', { class: 'section-title disc-head' + (expanded ? ' open' : ''), style: { margin: '16px 0 6px' }, onclick: toggle,
+    title: expanded ? 'Collapse' : 'Expand' },
+    h('span', { class: 'chev' }, '▸'),
+    h('h3', null, 'Discussion with Claude'),
+    t.length ? h('span', { class: 'small muted' }, `${t.length} message${t.length === 1 ? '' : 's'}`) : null,
+    waiting ? chip('warn', 'Waiting for Claude') : busy ? chip('active', 'Claude is answering', 'pulse')
+      : last?.kind === 'settled' ? chip('pass', 'Concluded') : null,
+    UI.discDraft[id] ? h('span', { class: 'small', style: { color: 'var(--warn-ink)' } }, 'unsent draft') : null,
+    h('span', { class: 'grow' }),
+    !expanded && last ? h('span', { class: 'small muted' }, `last ${rel(last.ts)}`) : null);
   if (!expanded) {
-    return h('div', null, title, h('button', { class: 'btn sm', disabled: readOnly,
-      onclick: () => { (UI.discOpen = UI.discOpen || new Set()).add(id); render(); } }, 'Discuss with Claude'),
-    h('span', { class: 'small muted', style: { marginLeft: '8px' } }, 'Challenge it, ask why, explore alternatives. The thread stays with ' + id + '.'));
+    return h('div', null, title, t.length ? null
+      : h('div', { class: 'small muted', style: { marginLeft: '20px' } }, readOnly ? 'No discussion.' : 'Challenge it, ask why, explore alternatives. The thread stays with ' + id + '.'));
   }
   const msgs = h('div', { class: 'thread' }, t.map((m) => h('div', { class: `msg ${m.by}` + (m.kind === 'settled' ? ' settled' : '') },
     h('div', { class: 'mh' },

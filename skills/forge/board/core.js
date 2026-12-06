@@ -39,8 +39,11 @@ const UI = {
   run: null, runDetail: null, runDetailTag: null,
   pendingRender: false, dragging: false,
   focus: null,
-  scrolls: {},              // scroll position per data-scroll-key              // id to scroll to and highlight after the next render
+  scrolls: {},              // scroll position per data-scroll-key
   discDraft: {},            // unsent discussion text per entity
+  discOpen: new Set(),      // discussions the user expanded (collapsed by default)
+  reviewDraft: {},          // unsaved answers to review notes, per "REQ-001#0"; survive redraws
+  reviewEditing: new Set(), // answered notes the user is changing
 };
 
 const VIEWS = [
@@ -346,7 +349,7 @@ const KEYS = [
     ['Enter (in a criterion)', 'Add the next criterion · Backspace on an empty one removes it'],
   ]],
   ['Pipeline', [
-    ['a  v', 'Add an agent / a validator'],
+    ['a  v  t', 'Add a builder / a checker / a test writer'],
     ['Ctrl+S', 'Save the pipeline'],
     ['Delete', 'Delete the selected block'],
   ]],
@@ -397,7 +400,8 @@ function onKey(e) {
   }
   if (UI.view === 'requirements') return reqKey(e, k);
   if (UI.view === 'pipeline' && P.doc) {
-    if (k === 'a' || k === 'v') { addBlock(k === 'a' ? 'agent' : 'validator'); render(); }
+    const kind = { a: 'agent', v: 'validator', t: 'tests' }[k];
+    if (kind) { addBlock(kind); render(); }
     if (k === 'Delete' && P.sel) { if (confirm(`Delete ${P.sel}?`)) removeBlock(P.sel); }
   }
 }
@@ -418,11 +422,12 @@ function reqKey(e, k) {
   }
   if (!r) return;
   if (k === 'Enter' || k === 'o') { UI.open.has(r.id) ? UI.open.delete(r.id) : UI.open.add(r.id); render(); }
-  else if (k === 'e' && ['draft', 'reviewed', 'approved'].includes(r.status)) { e.preventDefault(); editRequirement(r); }
+  else if (k === 'e' && reqEditable(r)) { e.preventDefault(); editRequirement(r); }
+  else if (k === 'e') toast(`${r.version} is ${D().versions[r.version]?.status}: its requirements are locked`, true);
   else if (k === 'a' && ['draft', 'reviewed'].includes(r.status)) api('/api/requirement/status', { id: r.id, status: 'approved' }, `${r.id} approved`);
   else if (k === 'c') {
     e.preventDefault();
-    UI.open.add(r.id); (UI.discOpen = UI.discOpen || new Set()).add(r.id); render();
+    UI.open.add(r.id); UI.discOpen.add(r.id); render();
     document.querySelector(`.req[data-id="${r.id}"] .composer textarea`)?.focus();
   }
 }
