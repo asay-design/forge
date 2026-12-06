@@ -44,6 +44,7 @@ const UI = {
   discOpen: new Set(),      // discussions the user expanded (collapsed by default)
   reviewDraft: {},          // unsaved answers to review notes, per "REQ-001#0"; survive redraws
   reviewEditing: new Set(), // answered notes the user is changing
+  hzEditing: new Set(),     // resolved hazards the user is changing, per "REQ-001#0"
 };
 
 const VIEWS = [
@@ -77,7 +78,7 @@ async function api(path, body, okMsg) {
     const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     const d = await r.json();
     if (!r.ok) { toast(d.error || 'Something went wrong', true); return null; }
-    if (okMsg) toast(typeof okMsg === 'function' ? okMsg(d) : okMsg);
+    if (okMsg) toast(typeof okMsg === 'function' ? okMsg(d) : okMsg, false, d.undo ? { label: 'Undo', fn: () => undoLast(d.undo.id) } : null);
     S.etag = null;
     await poll();
     // the user acted: show the result now, even if the cursor is still in a field
@@ -88,6 +89,15 @@ async function api(path, body, okMsg) {
     toast('The board server is not reachable', true);
     return null;
   }
+}
+
+// Undo the newest board change (or the one with this id, if it is still the newest).
+function undoLast(id) {
+  const top = D().undo?.[0];
+  if (!top) { toast('Nothing to undo', true); return; }
+  if (UI.view === 'pipeline' && P.dirty) { toast('Save or discard your pipeline changes first', true); return; }
+  document.querySelectorAll('.toast.act').forEach((t) => t.remove());
+  return api('/api/undo', { id: id || top.id }, (r) => `Undone: ${r.undone}`);
 }
 
 async function getText(url) {
@@ -129,10 +139,11 @@ const dur = (s) => s == null ? '–' : s < 60 ? `${s}s` : `${Math.floor(s / 60)}
 const tok = (t) => t == null ? '–' : t >= 1000 ? `${Math.round(t / 1000)}k` : String(t);
 const lines = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
-function toast(msg, err) {
-  const t = h('div', { class: 'toast' + (err ? ' err' : '') }, msg);
+function toast(msg, err, action) {
+  const t = h('div', { class: 'toast' + (err ? ' err' : '') + (action ? ' act' : '') }, msg,
+    action ? h('button', { class: 'btn sm', onclick: () => { t.remove(); action.fn(); } }, action.label) : null);
   $('#toasts').appendChild(t);
-  setTimeout(() => t.remove(), err ? 6000 : 2800);
+  setTimeout(() => t.remove(), err ? 6000 : action ? 8000 : 2800);
 }
 
 function modal(title, body, actions) {
@@ -301,6 +312,9 @@ function renderTop() {
       ? h('button', { class: 'btn sm', onclick: () => api('/api/version/current', { id: UI.version }, `${UI.version} is now the current version`) }, 'Make current')
       : null,
     h('div', { class: 'spacer' }),
+    d.undo?.length ? h('button', { class: 'btn sm ghost', title: `Undo “${d.undo[0].label}” (${rel(d.undo[0].ts)}) · u or Ctrl+Z`
+      + (d.undo.length > 1 ? `\nThen: ${d.undo.slice(1).map((x) => x.label).join(' · ')}` : ''), onclick: () => undoLast() },
+      '↶ Undo ', h('span', { class: 'ink2 nolink' }, d.undo[0].label)) : null,
     d.demo ? h('span', { class: 'chip warn' }, 'Demo mode') : null,
     h('div', { class: 'live', id: 'live' }, h('span', { class: 'dot' }), h('span', null, 'Live'))].filter(Boolean));
   renderLive();
@@ -340,6 +354,7 @@ const KEYS = [
     ['n', 'New requirement'],
     ['Esc', 'Close the dialog · leave a field · clear the selection'],
     ['Ctrl+Enter', 'In a dialog: save · in a discussion: send'],
+    ['u  Ctrl+Z', 'Undo the last change you made on the board'],
   ]],
   ['Requirements', [
     ['j  k', 'Move down / up'],
@@ -376,6 +391,7 @@ function onKey(e) {
   }
   if (mod && e.key === 'Enter' && dlg) { (dlg.querySelector('[data-primary]') || dlg.querySelector('.mf .btn.primary'))?.click(); e.preventDefault(); return; }
   if (mod && (e.key === 's' || e.key === 'S') && UI.view === 'pipeline') { e.preventDefault(); if (P.dirty) savePipeline(); return; }
+  if (mod && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !typing && !dlg) { e.preventDefault(); undoLast(); return; }
   if (typing || dlg || mod || e.altKey) return;
 
   const k = e.key;
@@ -387,6 +403,7 @@ function onKey(e) {
   }
   if (k === 'g') { gPending = Date.now(); return; }
   if (k === '?') { showKeys(); return; }
+  if (k === 'u') { undoLast(); return; }
   if (k === '/') { const i = $('#main input.input[placeholder^="Search"]'); if (i) { e.preventDefault(); i.focus(); i.select(); } return; }
   if (k === '[' || k === ']') {
     const ids = Object.keys(D().versions).sort(); const i = ids.indexOf(UI.version) + (k === ']' ? 1 : -1);

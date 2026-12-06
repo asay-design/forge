@@ -30,9 +30,10 @@ ASKING = {}  # entity id -> {"since": ts} while Claude answers from the board, o
 
 
 class ApiError(Exception):
-    def __init__(self, msg, code=400):
+    def __init__(self, msg, code=400, final=False):
         super().__init__(msg)
         self.code = code
+        self.final = final  # for undo: this step can never be undone, so it leaves the list
 
 
 def _die(msg, code=1):
@@ -112,12 +113,13 @@ def build_state():
         "discussions": discussions(),
         "discuss": discuss_settings(),
         "asking": dict(ASKING),
+        "undo": [{"id": e["id"], "label": e["label"], "ts": e["ts"]} for e in reversed(UNDO[-5:])],
     }
 
 
 def state():
     with LOCK:
-        tag = ledger_etag() + hashlib.sha1(json.dumps(ASKING, sort_keys=True).encode()).hexdigest()[:6]
+        tag = ledger_etag() + hashlib.sha1(json.dumps([ASKING, [e["id"] for e in UNDO]], sort_keys=True).encode()).hexdigest()[:6]
         if _cache["etag"] != tag:
             _cache["state"] = build_state()
             _cache["etag"] = tag
@@ -236,6 +238,13 @@ def save_requirement(body):
     return {"id": rid}
 
 
+def _editable(r):
+    """Requirements change freely while their version is in planning; after that they are locked."""
+    vst = entities("versions").get(r.get("version"), {}).get("status")
+    if vst != "planning":
+        raise ApiError(f"{r.get('version')} is {vst}: its requirements are locked")
+
+
 def _append_to_list(path, field, value):
     d = load_yaml(path)
     lst = d.get(field) or []
@@ -251,6 +260,7 @@ def resolve_review(body):
     if rid not in reqs:
         raise ApiError(f"{rid} not found", 404)
     r = reqs[rid]
+    _editable(r)
     rv = r.get("review") or []
     note = body.get("note")
     if note is not None and not (isinstance(idx, int) and 0 <= idx < len(rv) and rv[idx].get("note") == note):
@@ -258,6 +268,8 @@ def resolve_review(body):
         idx = next((i for i, x in enumerate(rv) if x.get("note") == note), None)
     if not isinstance(idx, int) or not 0 <= idx < len(rv):
         raise ApiError("that review note changed or is gone; the board will reload it")
+    if not text and r.get("status") == "approved":
+        raise ApiError(f"{rid} is approved, so every note needs an answer. Unapprove it first to reopen this one")
     rv[idx]["resolution"] = text or None
     dump_yaml(p("requirements", rid + ".yaml"), r)
     return {"id": rid}
@@ -269,9 +281,12 @@ def resolve_hazard(body):
     if rid not in reqs:
         raise ApiError(f"{rid} not found", 404)
     r = reqs[rid]
+    _editable(r)
     hz = r.get("hazards") or []
     if not isinstance(idx, int) or not 0 <= idx < len(hz):
         raise ApiError("no such hazard")
+    if not text and hz[idx].get("level") == "critical" and r.get("status") == "approved":
+        raise ApiError(f"{rid} is approved, so its critical hazards must stay resolved. Unapprove it first to reopen this one")
     hz[idx]["resolution"] = text or None
     dump_yaml(p("requirements", rid + ".yaml"), r)
     return {"id": rid}
@@ -283,6 +298,7 @@ def set_req_status(body):
     if rid not in reqs:
         raise ApiError(f"{rid} not found", 404)
     r = reqs[rid]
+    _editable(r)
     if status == "approved":
         open_notes = [x for x in r.get("review") or [] if not x.get("resolution")]
         if open_notes:
@@ -550,6 +566,256 @@ def set_budget(body):
     dump_yaml(p("versions", vid + ".yaml"), v)
     return {"id": vid}
 
+# ---------------------------------------------------------------- taking things back
+def _trash(rel):
+    """Move a ledger file to .forge/trash/ (kept for the record; its ID is never reused)."""
+    src = p(rel)
+    if os.path.exists(src):
+        dst = p("trash", rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(src, dst)
+
+
+def runs_of_version(vid):
+    out = []
+    for ry in sorted(os.listdir(p("runs"))) if os.path.isdir(p("runs")) else []:
+        f = p("runs", ry, "run.yaml")
+        if os.path.exists(f) and load_yaml(f).get("version") == vid:
+            out.append(ry)
+    return out
+
+
+def reopen_decision(body):
+    did = body.get("id")
+    decs = entities("decisions")
+    if did not in decs:
+        raise ApiError(f"{did} not found", 404)
+    d = decs[did]
+    if d.get("status") != "decided":
+        raise ApiError(f"{did} is {d.get('status')}, not decided")
+    prev = {k: d.pop(k) for k in ("chosen", "rationale", "date") if k in d}
+    prev["reopened"] = today()
+    d.setdefault("history", []).append(prev)
+    d["status"] = "open"
+    d["date"] = today()
+    dump_yaml(p("decisions", did + ".yaml"), d)
+    return {"id": did}
+
+
+def delete_decision(body):
+    did = body.get("id")
+    decs = entities("decisions")
+    if did not in decs:
+        raise ApiError(f"{did} not found", 404)
+    versions, reqs = entities("versions"), requirements()
+    locked, edits = [], []
+    for vid, v in versions.items():
+        if did in (v.get("decisions") or []):
+            (edits if v.get("status") == "planning" else locked).append(("versions", vid, v))
+    for rid, r in reqs.items():
+        if did in (r.get("decisions") or []):
+            st = versions.get(r.get("version"), {}).get("status")
+            (edits if st == "planning" else locked).append(("requirements", rid, r))
+    sup = [x for x, d in decs.items() if d.get("supersedes") == did]
+    if locked or sup:
+        who = [f"{i} ({o.get('status') if k == 'versions' else versions.get(o.get('version'), {}).get('status')})"
+               for k, i, o in locked] + [f"{x} (supersedes it)" for x in sup]
+        raise ApiError(f"{did} is part of the record of {', '.join(who)}: change your choice instead of deleting it")
+    for kind, eid, o in edits:
+        o["decisions"] = [x for x in o["decisions"] if x != did]
+        if not o["decisions"]:
+            o.pop("decisions")
+        dump_yaml(p(kind, eid + ".yaml"), o)
+    _trash(os.path.join("decisions", did + ".yaml"))
+    _trash(os.path.join("discussions", did + ".jsonl"))
+    return {"id": did}
+
+
+def delete_requirement(body):
+    rid = body.get("id")
+    reqs = requirements()
+    if rid not in reqs:
+        raise ApiError(f"{rid} not found", 404)
+    r = reqs[rid]
+    _editable(r)
+    used = []
+    for oid, o in reqs.items():
+        if oid != rid and (rid in (o.get("depends_on") or [])
+                           or any(rid in (hz.get("with") or []) for hz in o.get("hazards") or [])):
+            used.append(oid)
+    for f in sorted(os.listdir(p("pipelines"))) if os.path.isdir(p("pipelines")) else []:
+        if f.endswith(".yaml"):
+            pd = load_yaml(p("pipelines", f))
+            if any(rid in (a.get("requirements") or []) for a in pd.get("agents") or []) or any(
+                    str(c).startswith(rid + ".") for v in pd.get("validators") or [] for c in v.get("checks") or []):
+                used.append(f[:-5])
+    if any(str(fl.get("criterion") or "").startswith(rid + ".") for fl in flag_state().values()):
+        used.append("flags")
+    if used:
+        raise ApiError(f"{rid} is used by {', '.join(used)}: drop it instead, or take it out of those first")
+    vf = p("versions", r["version"] + ".yaml")
+    v = load_yaml(vf)
+    v["requirements"] = [x for x in v.get("requirements") or [] if x != rid]
+    dump_yaml(vf, v)
+    _trash(os.path.join("requirements", rid + ".yaml"))
+    _trash(os.path.join("discussions", rid + ".jsonl"))
+    return {"id": rid}
+
+
+def unfreeze_version(body):
+    vid = body.get("id")
+    vs = entities("versions")
+    if vid not in vs:
+        raise ApiError(f"{vid} not found", 404)
+    v = vs[vid]
+    if v.get("status") != "frozen":
+        raise ApiError(f"{vid} is {v.get('status')}; only a frozen version that hasn't run can be unfrozen")
+    ran = runs_of_version(vid)
+    if ran:
+        raise ApiError(f"{', '.join(ran)} already ran against {vid}'s requirements; plan changes in the next version")
+    v["status"] = "planning"
+    (v.get("dates") or {}).pop("frozen", None)
+    dump_yaml(p("versions", vid + ".yaml"), v)
+    return {"id": vid}
+
+
+def withdraw_message(body):
+    eid = body.get("id")
+    t = discussion(eid)
+    if not t or t[-1].get("by") != "user":
+        raise ApiError("only your last message can be withdrawn, before Claude answers it")
+    if "since" in ASKING.get(eid, {}):
+        raise ApiError("Claude is already answering it")
+    fp = p("discussions", eid + ".jsonl")
+    with open(fp) as fh:
+        kept = [ln for ln in fh.read().splitlines() if ln.strip()][:-1]
+    if kept:
+        with open(fp, "w") as fh:
+            fh.write("\n".join(kept) + "\n")
+    else:
+        os.remove(fp)
+    ASKING.pop(eid, None)
+    return {"id": eid, "kind": t[-1].get("kind")}
+
+
+# ---------------------------------------------------------------- undo
+# Every board action below writes ledger files. Before it runs, the board keeps a copy of what it
+# changes; Undo puts the copy back, but only while those files are exactly as the action left them
+# (so it never overwrites what Claude or a run wrote since). The list lives in memory: a restart clears it.
+UNDO, UNDO_MAX = [], 50
+UNDO_LABEL = {
+    "/api/requirement": lambda b, r: f"{'Edit' if b.get('id') else 'Create'} {r.get('id')}",
+    "/api/requirement/status": lambda b, r: {"approved": "Approve", "dropped": "Drop", "reviewed": "Unapprove",
+                                             "draft": "Restore"}.get(b.get("status"), "Change") + f" {b.get('id')}",
+    "/api/requirement/delete": lambda b, r: f"Delete {b.get('id')}",
+    "/api/review/resolve": lambda b, r: f"Answer on {b.get('id')}",
+    "/api/hazard/resolve": lambda b, r: f"Hazard answer on {b.get('id')}",
+    "/api/decision/choose": lambda b, r: f"Decide {b.get('id')}",
+    "/api/decision/reopen": lambda b, r: f"Reopen {b.get('id')}",
+    "/api/decision/delete": lambda b, r: f"Delete {b.get('id')}",
+    "/api/version/freeze": lambda b, r: f"Freeze {b.get('id')}",
+    "/api/version/unfreeze": lambda b, r: f"Unfreeze {b.get('id')}",
+    "/api/version/current": lambda b, r: f"Make {b.get('id')} current",
+    "/api/version/budget": lambda b, r: f"Budget of {b.get('id')}",
+    "/api/pipeline": lambda b, r: f"Save {r.get('id') or 'pipeline'}",
+    "/api/discuss": lambda b, r: f"{'Conclusion' if b.get('settle') else 'Message'} on {b.get('id')}",
+    "/api/discuss/withdraw": lambda b, r: f"Withdraw message on {b.get('id')}",
+}
+
+
+def _snapshot():
+    snap = {}
+    for root, dirs, files in os.walk(F):
+        if os.path.abspath(root) == os.path.abspath(F):
+            dirs[:] = [d for d in dirs if d != "runs"]  # runs and flags are the record of what happened; never undone
+            files = [n for n in files if n != "flags.jsonl"]
+        for n in files:
+            fp = os.path.join(root, n)
+            with open(fp, "rb") as fh:
+                snap[os.path.relpath(fp, F)] = fh.read()
+    return snap
+
+
+def _sha(data):
+    return None if data is None else hashlib.sha1(data).hexdigest()
+
+
+def _read(rel):
+    try:
+        with open(os.path.join(F, rel), "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+def _record(path, body, result, before):
+    after = _snapshot()
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    if not changed:
+        return None
+    e = {"id": hashlib.sha1(f"{forge.now()}{changed}{len(UNDO)}".encode()).hexdigest()[:10],
+         "label": UNDO_LABEL[path](body, result), "ts": forge.now(),
+         "before": {k: before.get(k) for k in changed}, "after": {k: _sha(after.get(k)) for k in changed}}
+    UNDO.append(e)
+    del UNDO[:-UNDO_MAX]
+    return {"id": e["id"], "label": e["label"]}
+
+
+def _yaml_of(data):
+    return (forge.yaml.safe_load(data.decode()) or {}) if data else {}
+
+
+def _check_undo(e):
+    moved = [k for k, sha in e["after"].items() if _sha(_read(k)) != sha]
+    if moved:
+        raise ApiError(f"can't undo “{e['label']}”: {', '.join(moved)} changed after it (in your Claude session or a run). "
+                       "Change it by hand instead", final=True)
+    # the state undo would bring back must respect the same locks as the board
+    vstat = {vid: v.get("status") for vid, v in entities("versions").items()}
+    for k, data in e["before"].items():
+        if k.startswith("versions" + os.sep) and data:
+            vstat[os.path.basename(k)[:-5]] = _yaml_of(data).get("status")
+    for k, data in e["before"].items():
+        if k.startswith("versions" + os.sep) and data and _yaml_of(data).get("status") == "planning":
+            ran = runs_of_version(os.path.basename(k)[:-5])
+            if ran:
+                raise ApiError(f"can't undo “{e['label']}”: {', '.join(ran)} already ran against it", final=True)
+        for side in (data, _read(k)):
+            if k.startswith("requirements" + os.sep) and side:
+                vid = _yaml_of(side).get("version")
+                if vstat.get(vid) not in (None, "planning"):
+                    raise ApiError(f"can't undo “{e['label']}”: {vid} is {vstat[vid]}, its requirements are locked"
+                                   + (". Unfreeze it first" if vstat[vid] == "frozen" else ""))
+        if k.startswith("pipelines" + os.sep) and k.endswith(".yaml"):
+            ran = runs_using(os.path.basename(k)[:-5])
+            if ran:
+                raise ApiError(f"can't undo “{e['label']}”: {', '.join(ran)} ran this pipeline. Edit it to make a new revision", final=True)
+
+
+def undo(body):
+    if not UNDO:
+        raise ApiError("nothing to undo")
+    e = UNDO[-1]
+    if body.get("id") and body["id"] != e["id"]:
+        raise ApiError("that was already undone, or something newer came after it")
+    try:
+        _check_undo(e)
+    except ApiError as err:
+        if err.final:
+            UNDO.pop()  # it can never be undone now; let the older steps through
+        raise
+    for k, data in e["before"].items():
+        fp = os.path.join(F, k)
+        if data is None:
+            if os.path.exists(fp):
+                os.remove(fp)
+        else:
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            with open(fp, "wb") as fh:
+                fh.write(data)
+    UNDO.pop()
+    return {"undone": e["label"]}
+
 
 POSTS = {
     "/api/requirement": save_requirement,
@@ -567,6 +833,12 @@ POSTS = {
     "/api/discuss": post_message,
     "/api/discuss/ask": ask_claude,
     "/api/version/budget": set_budget,
+    "/api/version/unfreeze": unfreeze_version,
+    "/api/decision/reopen": reopen_decision,
+    "/api/decision/delete": delete_decision,
+    "/api/requirement/delete": delete_requirement,
+    "/api/discuss/withdraw": withdraw_message,
+    "/api/undo": undo,
 }
 
 
@@ -629,7 +901,10 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
             with LOCK:
+                before = _snapshot() if u.path in UNDO_LABEL else None
                 result = fn(body)
+                if before is not None:
+                    result["undo"] = _record(u.path, body, result, before)
                 _cache["etag"] = None
             return self.send(200, {"ok": True, **result})
         except ApiError as e:

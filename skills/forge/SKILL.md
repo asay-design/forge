@@ -75,6 +75,7 @@ The user can debate any requirement or decision — from the board or in chat. E
 - Runs are still yours to orchestrate. When the user pastes `Forge: run PIPE-…` from the board, follow stage 3.
 - The user may rule on a test dispute from the board (Flags). Before continuing a run, check `forge.py tests RUN` for rulings you haven't acted on.
 - Requirements change freely until their version is frozen; the board refuses edits after that.
+- The user can undo board changes, reopen a decision (its earlier choice moves to `history`), delete a decision or requirement (moved to `.forge/trash/`) and unfreeze a version until its first run. So a decision you remember as decided may be open again: read the file.
 - The board can show replies instantly only when a logged-in `claude` CLI is found (`forge.yaml → discuss.cli`); otherwise threads wait for you.
 - A version may carry `budget.max_tokens`. Before starting a run, compare the version's spend (status card `TOKENS` line) with it and say so if the run could cross it.
 

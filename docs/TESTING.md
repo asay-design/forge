@@ -71,6 +71,19 @@ Do these on the demo board first (`tools/demo.sh`, V-01 · `PIPE-V01-2`), then r
 - [ ] I7 · Within 90 s a **Needs you** flag appears (Flags). Open it → **Reopen AG-3's tests** with an empty reason: refused. Type a reason → Reopen. Expect: Runs shows "REOPEN 1 · locked v2" and the 🔒 Locked tests card quotes your reason.
 - [ ] I8 · The run ends **pass**; the overview's next step is no longer waiting on you.
 
+## J · Taking things back (free)
+
+Demo board (`tools/demo.sh`).
+
+- [ ] J1 · Decisions → open a decided one → **Change my choice**. Expect: back under "Waiting for you", your old option picked and your reason filled in, and a "Before (reopened …)" line. Decide again.
+- [ ] J2 · Header **↶ Undo** (or `u`, or Ctrl+Z, or the toast's Undo): the last change comes back. Do it a few times in a row: each undoes the one before.
+- [ ] J3 · **Delete** an open decision (V-02's DEC-003) → confirm → it's gone; Undo → it's back. Delete DEC-001: refused, it's part of V-01's record.
+- [ ] J4 · V-02 → new requirement → **Delete** it. The next new requirement gets a new ID (not the deleted one). Delete REQ-004: refused (REQ-006 depends on it), use Drop.
+- [ ] J5 · Resolve a hazard → **Change** → save it empty: reopened. On an approved requirement with a critical hazard: refused until you Unapprove.
+- [ ] J6 · Send a discussion message → **Withdraw** on it: gone. Undo: back.
+- [ ] J7 · Edit a requirement on the board, then change the same file in your Claude session, then Undo: refused, naming the file (Undo never overwrites Claude's work).
+- [ ] J8 · On your forge-test board after C4 (V-01 frozen, no run yet): Requirements → **Unfreeze** → back to planning, Edit is back. Freeze again before part E. On the demo's V-01 (it has a run): no Unfreeze.
+
 ## E · Stage 2 pipeline ◆
 
 | # | Do | Expect |

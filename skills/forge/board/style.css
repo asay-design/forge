@@ -241,6 +241,10 @@ pre.prompt { white-space: pre-wrap; font: 12.5px/1.5 var(--mono); background: va
 .toasts { position: fixed; bottom: 18px; right: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }
 .toast { background: var(--ink); color: var(--page); padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow); max-width: 420px; font-size: 13px; }
 .toast.err { background: var(--bad); color: #fff; }
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast .btn { background: transparent; color: inherit; border-color: currentColor; }
+.dec-prev { margin-top: 8px; padding: 6px 10px; border-left: 3px solid var(--line); }
+.msg .withdraw { padding: 0 6px; font-size: 11px; }
 code.cmd { display: block; font: 13px var(--mono); background: var(--sunken); padding: 10px 12px; border-radius: 8px; user-select: all; }
 
 .toolbar h1 { white-space: nowrap; min-width: max-content; }

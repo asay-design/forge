@@ -66,6 +66,7 @@ An open **critical** hazard blocks approving the requirement it is recorded on, 
 
 - A requirement can be `approved` only when every review note has a resolution and the user says so. Ask per requirement or as one list ("Approve all 3?").
 - When every requirement of the version is `approved` or `dropped`, ask to freeze the version: set `status: frozen` and `dates.frozen`. From then on, new ideas go to the next version (Q6: a requirement can be moved and keeps its ID).
+- Until the first run starts, the user can unfreeze it (board: Requirements → Unfreeze, or ask you: set `status: planning`, remove `dates.frozen`). After a run, changes go to the next version.
 
 Run `forge.py check` after writing.
 

@@ -45,6 +45,7 @@ Skills, agents, hooks and the board only **read and write these files**; none of
 │       └── logs/               # raw test output, referenced by flags
 ├── discussions/
 │   └── REQ-004.jsonl           # append-only debate on one requirement or decision (§5.9)
+├── trash/                      # what the user deleted on the board, same layout; IDs here are never reused
 └── flags.jsonl                 # append-only flag events (see Q3)
 ```
 
@@ -175,6 +176,7 @@ Each options table Claude shows you is saved as a decision, whatever you end up 
 | `chosen` | option key | when decided | **Set by user only** |
 | `rationale` | text | when decided | In your words |
 | `supersedes` | DEC ID | — | When a later decision replaces this one |
+| `history[]` | `{chosen, rationale, date, reopened}` | — | Earlier choices, kept when the user reopens a decided decision |
 | `date` | ISO date | ✔ | |
 
 ### 5.6 Pipeline — `pipelines/PIPE-Vnn.yaml`
@@ -369,3 +371,16 @@ A thread is **waiting for Claude** when its last line is a user `message`. `forg
 | Flag severity `dispute` + `forge.py tests uphold \| reopen` (board: Flags) | A checker can't move the goal posts either: it asks, and only the user changes the tests, with a reason the writer receives |
 | `instructions` on every block | Extra instructions for one agent or checker (limits, things to flag), word for word in its prompt |
 | Requirements editable in any status until their version is frozen; review answers matched by note text | Editing was limited to some statuses; answers typed in other notes were lost when one was saved |
+| Answers on an approved requirement can't be cleared | An approved requirement always has every note answered and every critical hazard resolved; unapprove it first |
+
+## 12. Additions: taking things back (2026-12-06)
+
+| Change | Why |
+|---|---|
+| Board **Undo** (header button, `u`, Ctrl+Z, and the toast after each action) | Every board change can be taken back right after. The board keeps a copy of the files an action changed and restores it only while those files are exactly as the action left them, so it never overwrites what Claude or a run wrote. The list lives in memory (last 50); a board restart clears it |
+| Undo respects the locks | It won't bring back a requirement change while that version is frozen ("Unfreeze it first"), a version state a run has already used, or a pipeline a run has used |
+| **Change my choice** on a decided decision (`history[]` keeps the old choice) | Decisions are never final; the reason you gave before stays readable |
+| **Delete** for decisions and requirements → `.forge/trash/` | For mistakes. Refused when the item is part of a frozen or later version's record, or something uses it (a pipeline, another requirement, a flag); `next-id` skips trashed IDs |
+| **Unfreeze** a frozen version until its first run | Freezing is a step you can take back until something has been built against it |
+| **Change** a resolved hazard; **Withdraw** your last discussion message (or conclusion) until Claude answers it | The remaining one-way steps before a run |
+| Not undoable on purpose | Runs, test rulings during a run, and releasing a version: they are the record of what happened |

@@ -119,11 +119,12 @@ def next_id(kind):
     nums = []
     if kind == "flag":
         nums = [int(e["id"][5:]) for e in read_jsonl(p("flags.jsonl"))]
-    elif os.path.isdir(p(folder)):
-        for name in os.listdir(p(folder)):
-            m = re.match(re.escape(prefix) + r"(\d+)", name)
-            if m:
-                nums.append(int(m.group(1)))
+    else:
+        for d in (p(folder), p("trash", folder)):  # deleted items keep their ID: it is never given out again
+            for name in os.listdir(d) if os.path.isdir(d) else []:
+                m = re.match(re.escape(prefix) + r"(\d+)", name)
+                if m:
+                    nums.append(int(m.group(1)))
     return f"{prefix}{(max(nums) + 1 if nums else 1):0{width}d}"
 
 

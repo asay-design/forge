@@ -196,17 +196,28 @@ function viewRequirements() {
       planning ? h('button', { class: 'btn primary', disabled: blocking.length > 0 || !all.length || hz.open_critical > 0,
         title: blocking.length ? `Approve or drop ${blocking.map((r) => r.id).join(', ')} first` : hz.open_critical ? `${hz.open_critical} critical hazard(s) open` : 'Freeze the requirement list for this version',
         onclick: () => confirmFreeze() }, 'Freeze version') : null),
-    !planning ? h('div', { class: 'card small ink2', style: { marginBottom: '12px' } },
-      `${v.id} is ${v.status}: its requirement list is frozen. New ideas go to a version in planning.`) : null,
+    !planning ? h('div', { class: 'card small ink2 row', style: { marginBottom: '12px' } },
+      h('span', { class: 'grow' }, `${v.id} is ${v.status}: its requirements are locked. New ideas go to a version in planning.`),
+      canUnfreeze(v) ? h('button', { class: 'btn sm', title: 'Possible until the first run starts', onclick: () => api('/api/version/unfreeze', { id: v.id }, `${v.id} is back in planning`) }, 'Unfreeze') : null) : null,
     UI.reqMode === 'map' ? viewHazardMap(all, hz) : reqList());
 }
 
 function confirmFreeze() {
   modal(`Freeze ${UI.version}?`, h('div', null,
     h('p', null, 'Freezing fixes the list of requirements this version is chasing. After this, new ideas go into the next version.'),
-    h('p', { class: 'muted small' }, 'You can still edit descriptions; the list itself stops changing.')),
+    h('p', { class: 'muted small' }, 'Its requirements lock: no edits, answers or status changes. You can unfreeze it until the first run starts.')),
   (close) => [h('button', { class: 'btn', onclick: close }, 'Cancel'),
     h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/version/freeze', { id: UI.version }, `${UI.version} frozen`)) close(); } }, 'Freeze')]);
+}
+
+const canUnfreeze = (v) => v.status === 'frozen' && !D().runs.some((x) => x.version === v.id);
+
+function confirmDelete(id, what, url) {
+  modal(`Delete ${id}?`, h('div', null,
+    h('p', null, what),
+    h('p', { class: 'muted small' }, `It moves to .forge/trash/ with its discussion, and ${id} is never given to anything else. You can undo it right after (↶ Undo, u or Ctrl+Z).`)),
+  (close) => [h('button', { class: 'btn', onclick: close }, 'Cancel'),
+    h('button', { class: 'btn primary', 'data-primary': true, onclick: async () => { close(); await api(url, { id }, `${id} deleted`); } }, 'Delete')]);
 }
 
 function reqRow(r) {
@@ -256,7 +267,10 @@ function reqRow(r) {
           onclick: () => api('/api/requirement/status', { id: r.id, status: 'approved' }, `${r.id} approved`) }, 'Approve') : null,
         r.status === 'approved' && v.status === 'planning' ? h('button', { class: 'btn sm', onclick: () => api('/api/requirement/status', { id: r.id, status: 'reviewed' }, `${r.id} back to review`) }, 'Unapprove') : null,
         ['draft', 'reviewed', 'approved'].includes(r.status) && v.status === 'planning' ? h('button', { class: 'btn sm ghost danger', onclick: () => api('/api/requirement/status', { id: r.id, status: 'dropped' }, `${r.id} dropped`) }, 'Drop') : null,
-        r.status === 'dropped' ? h('button', { class: 'btn sm', onclick: () => api('/api/requirement/status', { id: r.id, status: 'draft' }, `${r.id} restored`) }, 'Restore') : null)));
+        r.status === 'dropped' && canEdit ? h('button', { class: 'btn sm', onclick: () => api('/api/requirement/status', { id: r.id, status: 'draft' }, `${r.id} restored`) }, 'Restore') : null,
+        h('span', { class: 'grow' }),
+        canEdit ? h('button', { class: 'btn sm ghost danger', title: 'Remove it from the ledger. Drop keeps it on the list as not wanted.',
+          onclick: () => confirmDelete(r.id, `Removes “${r.title}” from ${r.version}. If you only changed your mind about doing it, Drop keeps it visible as not wanted.`, '/api/requirement/delete') }, 'Delete') : null)));
 }
 
 const LEVEL = { critical: ['fail', 'Critical'], warning: ['warn', 'Warning'] };
@@ -271,16 +285,23 @@ function hazardList(r, z) {
 }
 
 function hazardCard(x, own) {
+  const key = `${x.req}#${x.index}`;
+  const changing = UI.hzEditing.has(key);
+  const canEdit = own && reqEditable(D().requirements[x.req] || {});
   const input = h('input', { class: 'input', placeholder: 'What you decided: applied the fix, or why the risk is acceptable…', value: x.resolution || '' });
-  const save = () => api('/api/hazard/resolve', { id: x.req, index: x.index, resolution: input.value }, 'Hazard resolved');
+  const save = async () => { if (await api('/api/hazard/resolve', { id: x.req, index: x.index, resolution: input.value }, input.value.trim() ? 'Hazard resolved' : 'Hazard reopened')) { UI.hzEditing.delete(key); render(); } };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
   return h('div', { class: 'hz ' + x.level + (x.resolution ? ' done' : '') },
     h('div', { class: 'row' }, chip(...LEVEL[x.level] || ['warn', x.level]), h('span', { class: 'grow' }, x.summary),
       (x.with || []).length ? h('span', { class: 'small muted' }, 'with ', [x.req, ...x.with].join(', ')) : null),
     (x.files || []).length ? h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Files: '), h('span', { class: 'mono' }, x.files.join(', '))) : null,
     x.fix ? h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Claude suggests: '), x.fix) : null,
-    x.resolution ? h('div', { class: 'resolved small' }, '✓ ', x.resolution)
-      : own ? h('div', { class: 'row resolution' }, input, h('button', { class: 'btn sm', onclick: save }, 'Resolve'))
+    x.resolution && !changing ? h('div', { class: 'row' }, h('div', { class: 'resolved small grow' }, '✓ ', x.resolution),
+      canEdit ? h('button', { class: 'btn sm ghost', onclick: () => { UI.hzEditing.add(key); render(); } }, 'Change') : null)
+      : canEdit ? h('div', { class: 'row resolution' }, input,
+        changing ? h('button', { class: 'btn sm ghost', onclick: () => { UI.hzEditing.delete(key); render(); } }, 'Cancel') : null,
+        h('button', { class: 'btn sm', title: changing ? 'Save it empty to reopen the hazard' : null, onclick: save }, changing ? 'Save' : 'Resolve'))
+      : own ? h('div', { class: 'small muted' }, `🔒 ${x.req} is locked.`)
         : h('div', { class: 'small muted' }, `Resolve it on ${x.req}.`));
 }
 
@@ -466,19 +487,27 @@ function viewDecisions() {
   return h('div', null,
     h('div', { class: 'toolbar' }, h('h1', { class: 'grow' }, 'Decisions'),
       h('span', { class: 'small muted' }, d.config.peer?.recommend ? 'Claude may state a preference' : 'Claude lays out options; you choose')),
-    open.length ? [h('div', { class: 'section-title' }, h('h2', null, 'Waiting for you'), chip('warn', String(open.length))), open.map(decisionCard)] : null,
+    open.length ? [h('div', { class: 'section-title' }, h('h2', null, 'Waiting for you'), chip('warn', String(open.length))), open.map((x) => decisionCard(x))] : null,
     h('div', { class: 'section-title' }, h('h2', null, 'Decided')),
     rest.length ? h('div', { class: 'card', style: { padding: 0 } }, h('table', { class: 't' },
       h('tr', null, h('th', null, 'ID'), h('th', null, 'Question'), h('th', null, 'Chosen'), h('th', null, 'Why (your words)'), h('th', null, 'Stage'), h('th', null, 'Date')),
-      rest.map((x) => h('tr', { class: 'click', 'data-id': x.id, onclick: () => modal(`${x.id} · ${x.title}`, decisionCard(x, true)) },
+      rest.map((x) => h('tr', { class: 'click', 'data-id': x.id, onclick: () => { const close = modal(`${x.id} · ${x.title}`, decisionCard(x, true, () => close())); } },
         h('td', { class: 'mono nolink' }, x.id), h('td', null, x.title, ' ', discChip(x.id)),
         h('td', null, h('b', null, x.chosen), ' ', x.options?.find((o) => o.key === x.chosen)?.name || ''),
         h('td', { class: 'ink2' }, x.rationale || ''), h('td', null, h('span', { class: 'chip outline' }, x.stage)), h('td', { class: 'muted small' }, x.date)))))
       : h('div', { class: 'empty' }, 'No decisions recorded yet.'));
 }
 
-function decisionCard(x, readOnly) {
+function decisionCard(x, readOnly, closeModal) {
   const decided = x.status !== 'open';
+  const prev = (x.history || []).at(-1);
+  const reopen = async () => {
+    closeModal?.();
+    if (await api('/api/decision/reopen', { id: x.id }, `${x.id} is open again`)) {
+      UI.decPick[x.id] = x.chosen; UI.decWhy[x.id] = x.rationale || ''; UI.focus = x.id; render();
+    }
+  };
+  const del = () => { closeModal?.(); confirmDelete(x.id, `Removes the decision “${x.title}”` + (decided ? ' and your choice. To pick another option instead, use Change my choice.' : '.'), '/api/decision/delete'); };
   const pick = UI.decPick[x.id];
   const why = h('textarea', { class: 'input', rows: 2, placeholder: 'Why this option? (your own words — this is what you will read in three months)', value: UI.decWhy[x.id] || '',
     oninput: (e) => { UI.decWhy[x.id] = e.target.value; } });
@@ -492,12 +521,16 @@ function decisionCard(x, readOnly) {
     h('td', null, h('span', { class: 'effort' }, o.effort || '–'))));
   return h('div', { class: 'card dec', 'data-id': x.id },
     h('div', { class: 'row' }, h('span', { class: 'mono muted nolink' }, x.id), h('h2', { class: 'grow' }, x.title), h('span', { class: 'chip outline' }, x.stage),
-      decided ? chip('pass', 'decided') : chip('warn', 'open')),
+      decided ? chip('pass', 'decided') : chip('warn', 'open'),
+      h('button', { class: 'btn sm ghost danger', onclick: del }, 'Delete')),
     x.context ? h('div', { class: 'context' }, x.context.trim()) : null,
     h('table', { class: 't opts' },
       h('tr', null, h('th', null, ''), h('th', null, 'Option'), h('th', null, 'Pros'), h('th', null, 'Cons'), h('th', null, 'Effort')), rows),
     x.recommendation && D().config.peer?.recommend ? h('div', { class: 'small ink2', style: { marginTop: '8px' } }, `Claude would pick ${x.recommendation.key}: ${x.recommendation.reason}`) : null,
-    decided ? h('div', { class: 'small', style: { marginTop: '10px' } }, h('span', { class: 'muted' }, 'Your reason: '), x.rationale)
+    !decided && prev ? h('div', { class: 'small dec-prev' }, h('span', { class: 'muted' }, `Before (reopened ${prev.reopened}): `), h('b', null, prev.chosen), ' — ', prev.rationale) : null,
+    decided ? h('div', { class: 'row', style: { marginTop: '10px' } },
+      h('div', { class: 'small grow' }, h('span', { class: 'muted' }, 'Your reason: '), x.rationale),
+      h('button', { class: 'btn sm', title: 'Reopen it; your current choice and reason stay in its history', onclick: reopen }, 'Change my choice'))
       : readOnly ? null : h('div', { class: 'col', style: { marginTop: '12px' } }, why,
         h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, pick ? `Choosing ${pick}` : 'Pick an option above'),
           h('button', { class: 'btn primary', disabled: !pick, onclick: () => api('/api/decision/choose', { id: x.id, key: pick, rationale: why.value }, `${x.id} decided`) }, 'Decide'))),
@@ -629,7 +662,9 @@ function discussionPanel(id, readOnly) {
       m.model ? h('span', { class: 'muted' }, m.model) : null,
       h('span', { class: 'grow' }),
       m.tokens ? h('span', { class: 'muted' }, `${tok(m.tokens)} tok`) : null,
-      h('span', { class: 'muted', title: new Date(m.ts).toLocaleString() }, rel(m.ts))),
+      h('span', { class: 'muted', title: new Date(m.ts).toLocaleString() }, rel(m.ts)),
+      !readOnly && m === last && m.by === 'user' && !busy ? h('button', { class: 'btn sm ghost withdraw', title: 'Take it back (Claude has not answered it)',
+        onclick: () => api('/api/discuss/withdraw', { id }, m.kind === 'settled' ? 'Conclusion withdrawn' : 'Message withdrawn') }, 'Withdraw') : null),
     h('div', { class: 'mt' }, m.by === 'claude' ? md(m.text) : m.text))));
 
   const status = busy ? h('div', { class: 'row small', style: { color: 'var(--accent)' } }, chip('active', `Claude (${ask.model}) is answering`, 'pulse'), h('span', { 'data-since': ask.since }))
