@@ -21,7 +21,8 @@ On the board:
 - Every ID (`RUN-…`, `FLAG-…`, `REQ-…`, `DEC-…`, `PIPE-…`, `V-…`) is a link to that item, in its version.
 - Each requirement and decision has a **Discussion with Claude**, kept in `.forge/discussions/`.
 - The overview shows **tokens per run and per version**, against an optional version budget.
-- The pipeline canvas: drag empty space to pan, mouse wheel to zoom (`+` `-` `0`, `f` to fit), « » to hide the side panels. After a run, each block shows the tokens it used and its share of the run.
+- Every side panel folds (« »): the menu down to its icons, the pipeline's requirements and inspector, the list of runs.
+- The pipeline canvas: drag empty space to pan, mouse wheel to zoom (`+` `-` `0`, `f` to fit). Blocks grow to fit their requirements. After a run, each block shows the tokens it used and its share of the run.
 - Requirements can have a **group**, a **suggested model** (pre-flight warns on a mismatch) and **hazards**. Requirements → **Dependency map** shows which requirements expect to change the same files.
 - The pipeline has three blocks: a **test writer** turns the criteria into tests before anything is built, Forge **locks** them, **builders** can't change them, and **checkers** run them. If a checker thinks a test is wrong, it asks you (Flags → *The test is right* / *Reopen tests*). Every block takes **extra instructions**.
 - Requirements stay editable until their version is frozen. Discussions start collapsed.

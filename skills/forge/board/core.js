@@ -44,17 +44,45 @@ const UI = {
   discOpen: new Set(),      // discussions the user expanded (collapsed by default)
   reviewDraft: {},          // unsaved answers to review notes, per "REQ-001#0"; survive redraws
   reviewEditing: new Set(), // answered notes the user is changing
+  navMini: localStorage.getItem('forge.navMini') === '1', // main menu folded to its icons
+  runsListHidden: localStorage.getItem('forge.runsList') === 'hidden',
   hzEditing: new Set(),     // resolved hazards the user is changing, per "REQ-001#0"
 };
 
 const VIEWS = [
-  ['overview', 'Overview', '◎'],
-  ['requirements', 'Requirements', '☰'],
-  ['decisions', 'Decisions', '⇄'],
-  ['pipeline', 'Pipeline', '⧉'],
-  ['runs', 'Runs', '▶'],
-  ['flags', 'Flags', '⚑'],
+  ['overview', 'Overview', 'overview'],
+  ['requirements', 'Requirements', 'list'],
+  ['decisions', 'Decisions', 'fork'],
+  ['pipeline', 'Pipeline', 'pipeline'],
+  ['runs', 'Runs', 'play'],
+  ['flags', 'Flags', 'flag'],
 ];
+
+// line icons drawn in the page's own ink (24×24, stroked with currentColor)
+const ICONS_SVG = {
+  overview: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="3"/>',
+  fork: '<path d="M12 21v-6M12 15 6.5 9.5M12 15l5.5-5.5"/><path d="M5 13V8h5M19 13V8h-5"/>',
+  pipeline: '<rect x="2.5" y="9" width="6" height="6" rx="1.5"/><rect x="15.5" y="3" width="6" height="6" rx="1.5"/><rect x="15.5" y="15" width="6" height="6" rx="1.5"/><path d="M8.5 12H11a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 1 14 6h1.5M11 12a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 0 14 18h1.5"/>',
+  play: '<path d="M7.5 5.5v13l11-6.5z"/>',
+  flag: '<path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>',
+  unlock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.6-1.6"/>',
+  collapse: '<path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/>',
+  expand: '<path d="M13 17l5-5-5-5M6 17l5-5-5-5"/>',
+};
+function ic(name, cls) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'ic' + (cls ? ' ' + cls : ''));
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = ICONS_SVG[name] || '';
+  return s;
+}
+// a side panel's fold button: « hides it, » shows it (mirrored for panels on the right)
+function foldBtn(collapsed, onRight, onclick, what) {
+  return h('button', { class: 'btn sm ghost fold', title: (collapsed ? 'Show ' : 'Hide ') + what, onclick: (e) => { e.stopPropagation(); onclick(); } },
+    ic(collapsed !== !!onRight ? 'expand' : 'collapse'));
+}
 
 // ---------------------------------------------------------------- data
 async function poll() {
@@ -328,19 +356,25 @@ function renderNav() {
     runs: [d.runs.filter((r) => r.version === UI.version).length],
     flags: [openFlags().length, 'bad'],
   };
-  $('#nav').replaceChildren(
+  const mini = UI.navMini;
+  $('#app').classList.toggle('nav-mini', mini);
+  const fold = () => { UI.navMini = !UI.navMini; localStorage.setItem('forge.navMini', UI.navMini ? '1' : '0'); render(); };
+  $('#nav').replaceChildren(...[
     ...VIEWS.map(([id, label, icon]) => {
       const [n, kind] = counts[id] || [];
-      return h('button', { class: UI.view === id ? 'on' : '', onclick: () => { location.hash = id; } },
-        h('span', { style: { width: '16px', textAlign: 'center' } }, icon), label,
+      return h('button', { class: UI.view === id ? 'on' : '', title: mini ? label + (n ? ` (${n})` : '') : null, onclick: () => { location.hash = id; } },
+        ic(icon, 'nav-ic'), mini ? null : label,
         n != null && (n > 0 || !kind) ? h('span', { class: 'count' + (kind && n ? ' ' + kind : '') }, n) : null);
     }),
-    h('div', { class: 'foot' },
+    h('div', { class: 'grow' }),
+    mini ? (d.ledger_check.errors.length ? h('div', { class: 'foot', title: `${d.ledger_check.errors.length} ledger error(s)` }, chip('fail', String(d.ledger_check.errors.length))) : null)
+    : h('div', { class: 'foot' },
       d.ledger_check.errors.length
         ? h('div', null, chip('fail', `${d.ledger_check.errors.length} ledger error(s)`))
         : h('div', null, chip('pass', 'Ledger valid')),
       h('div', { style: { marginTop: '6px' } }, `schema ${d.config.schema}`),
-      h('div', { style: { marginTop: '6px', cursor: 'pointer' }, onclick: showKeys }, h('span', { class: 'kbd' }, '?'), ' shortcuts')));
+      h('div', { style: { marginTop: '6px', cursor: 'pointer' }, onclick: showKeys }, h('span', { class: 'kbd' }, '?'), ' shortcuts')),
+    h('div', { class: 'nav-fold' }, foldBtn(mini, false, fold, 'the menu labels'))].filter(Boolean));
 }
 
 

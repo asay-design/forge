@@ -136,8 +136,8 @@ function hazardsFor(rid) {
 
 function hazardChip(rid) {
   const z = hazardsFor(rid);
-  if (z.critical) return chip('fail', `${z.critical} critical`, 'hz');
-  if (z.warning) return chip('warn', `${z.warning} hazard${z.warning > 1 ? 's' : ''}`, 'hz');
+  if (z.critical) return chip('fail', `${z.critical} critical`, 'hzchip');
+  if (z.warning) return chip('warn', `${z.warning} hazard${z.warning > 1 ? 's' : ''}`, 'hzchip');
   return null;
 }
 
@@ -261,7 +261,7 @@ function reqRow(r) {
       discussionPanel(r.id),
       h('div', { class: 'row', style: { marginTop: '14px' } },
         canEdit ? h('button', { class: 'btn sm', title: 'e', onclick: () => editRequirement(r) }, 'Edit')
-          : h('span', { class: 'small muted', title: 'Requirements can change until their version is frozen' }, `🔒 Locked: ${r.version} is ${D().versions[r.version]?.status}`),
+          : h('span', { class: 'small muted', title: 'Requirements can change until their version is frozen' }, ic('lock'), ` Locked: ${r.version} is ${D().versions[r.version]?.status}`),
         ['draft', 'reviewed'].includes(r.status) ? h('button', { class: 'btn sm primary', disabled: unresolved > 0 || z.rec.some((x) => x.req === r.id && x.level === 'critical' && !x.resolution),
           title: unresolved ? 'Resolve the review notes first' : 'a',
           onclick: () => api('/api/requirement/status', { id: r.id, status: 'approved' }, `${r.id} approved`) }, 'Approve') : null,
@@ -301,7 +301,7 @@ function hazardCard(x, own) {
       : canEdit ? h('div', { class: 'row resolution' }, input,
         changing ? h('button', { class: 'btn sm ghost', onclick: () => { UI.hzEditing.delete(key); render(); } }, 'Cancel') : null,
         h('button', { class: 'btn sm', title: changing ? 'Save it empty to reopen the hazard' : null, onclick: save }, changing ? 'Save' : 'Resolve'))
-      : own ? h('div', { class: 'small muted' }, `🔒 ${x.req} is locked.`)
+      : own ? h('div', { class: 'small muted' }, ic('lock'), ` ${x.req} is locked.`)
         : h('div', { class: 'small muted' }, `Resolve it on ${x.req}.`));
 }
 

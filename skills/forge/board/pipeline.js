@@ -97,8 +97,8 @@ function blockStates(detail) {
   for (const e of detail.events) {
     if (e.kind === 'agent_started' && out[e.agent]) { cur[e.agent] = e.loop; out[e.agent].loops[e.loop - 1] = 'active'; out[e.agent].phase = wr.has(e.agent) ? 'writing tests' : 'building'; }
     if (e.kind === 'agent_finished' && out[e.agent]) { out[e.agent].phase = wr.has(e.agent) ? 'waiting to lock' : 'validating'; }
-    if (e.kind === 'tests_locked' && out[e.agent]) { out[e.agent].loops[e.loop ? e.loop - 1 : out[e.agent].loops.length - 1] = 'pass'; out[e.agent].locked = `🔒 locked v${e.version} · ${e.files} file(s)`; }
-    if (e.kind === 'tests_reopened' && out[e.agent]) { out[e.agent].locked = '🔓 reopened by you'; }
+    if (e.kind === 'tests_locked' && out[e.agent]) { out[e.agent].loops[e.loop ? e.loop - 1 : out[e.agent].loops.length - 1] = 'pass'; out[e.agent].locked = () => [ic('lock'), ` locked v${e.version} · ${e.files} file(s)`]; }
+    if (e.kind === 'tests_reopened' && out[e.agent]) { out[e.agent].locked = () => [ic('unlock'), ' reopened by you']; }
     if (e.kind === 'validator_started') { out[e.validator] = { state: 'active', label: 'running…' }; }
     if (e.kind === 'validator_result') {
       const a = feeds[e.validator]; const failed = (e.failed || []).length; const disp = (e.disputed || []).length;
@@ -113,6 +113,7 @@ function blockStates(detail) {
     if (wr.has(a.id)) {
       s.state = !s.loops.length ? 'idle' : last === 'active' ? (running ? 'active' : 'idle') : 'pass';
       s.label = !s.loops.length ? 'not run' : s.state === 'active' ? s.phase : s.locked || 'written, not locked';
+      if (typeof s.label === 'function') s.label = s.label();
       continue;
     }
     s.state = !s.loops.length ? 'idle' : last === 'active' ? 'active' : last;
@@ -161,8 +162,7 @@ function togglePanel(side) {
   localStorage.setItem('forge.pipePanels', JSON.stringify(P.hide));
   render();
 }
-const panelBtn = (side) => h('button', { class: 'btn sm ghost panel-btn', title: P.hide[side] ? 'Show this panel' : 'Hide this panel', onclick: (e) => { e.stopPropagation(); togglePanel(side); } },
-  (side === 'left') === !!P.hide[side] ? '»' : '«');
+const panelBtn = (side) => foldBtn(!!P.hide[side], side === 'right', () => togglePanel(side), side === 'left' ? 'the requirements' : 'the inspector');
 function strip(side, label) {
   return h('aside', { class: 'side strip ' + side, title: `Show ${label.split(' ·')[0].toLowerCase()}`, onclick: () => togglePanel(side) },
     panelBtn(side), h('div', { class: 'vlabel' }, label));
@@ -234,7 +234,7 @@ function palette() {
     class: 'chip req' + (owner[r.id] ? ' assigned' : ''), draggable: true, title: r.title,
     ondragstart: (e) => { e.dataTransfer.setData('text/req', JSON.stringify([r.id])); e.dataTransfer.effectAllowed = 'move'; },
     style: { display: 'flex', whiteSpace: 'normal', padding: '6px 8px', borderRadius: '8px', lineHeight: '1.3' } },
-  h('div', { class: 'grow' }, h('div', { class: 'row', style: { gap: '4px' } }, r.id, owner[r.id] ? h('span', { class: 'muted' }, `→ ${owner[r.id]}`) : null,
+  h('div', { class: 'grow' }, h('div', { class: 'row', style: { gap: '4px', flexWrap: 'wrap' } }, r.id, owner[r.id] ? h('span', { class: 'muted' }, `→ ${owner[r.id]}`) : null,
     h('span', { class: 'grow' }), hintChip(r, P.doc.agents.find((a) => a.id === owner[r.id])?.model), hazardChip(r.id)),
   h('div', { style: { fontFamily: 'system-ui', fontSize: '12px', color: 'var(--ink-2)' } }, r.title)));
   return h('aside', { class: 'side' },
@@ -300,7 +300,7 @@ function canvas(states, detail) {
   for (const a of P.doc.agents) cv.append(blockEl(a, 'agent', states[a.id], draw, svg));
   for (const v of P.doc.validators) cv.append(blockEl(v, 'validator', states[v.id], draw, svg));
   wrap.append(sizer);
-  queueMicrotask(draw); // once render() has attached the view (rAF waits while the tab is hidden)
+  queueMicrotask(() => { if (cv.isConnected) settle(cv); draw(); }); // once render() has attached the view (rAF waits while the tab is hidden)
   return wrap;
 }
 
@@ -342,9 +342,35 @@ function costEl(c, kind) {
     h('span', { class: 'muted' }, ` · ${n} ${what}` + (pct != null ? ` · ${pct}% of the run` : '') + (c.missing && c.tokens != null ? ' · some not reported' : '')));
 }
 
+// blocks size themselves to their content; edges need their real width
+const bw = (id) => P.size?.[id]?.w || BW;
 function portXY(id) {
   const p = P.layout[id]; const ag = P.doc.agents.find((a) => a.id === id);
-  return ag && !isWriter(ag) ? [p.x + BW, p.y + PORT_Y] : [p.x, p.y + PORT_Y];
+  return ag && !isWriter(ag) ? [p.x + bw(id), p.y + PORT_Y] : [p.x, p.y + PORT_Y];
+}
+
+// measure every block, then push down any block that a taller one above now covers
+function settle(cv) {
+  P.size = {};
+  const els = [...cv.querySelectorAll('.block')];
+  for (const el of els) P.size[el.dataset.block] = { w: el.offsetWidth, h: el.offsetHeight, el };
+  const ids = Object.keys(P.size).filter((id) => P.layout[id]).sort((a, b) => P.layout[a].y - P.layout[b].y || P.layout[a].x - P.layout[b].x);
+  const placed = [];
+  for (const id of ids) {
+    const p = P.layout[id], s = P.size[id];
+    let moved = true;
+    while (moved) {
+      moved = false;
+      for (const q of placed) {
+        const o = P.layout[q], t = P.size[q];
+        if (p.x < o.x + t.w + 16 && o.x < p.x + s.w + 16 && p.y < o.y + t.h + 24 && o.y < p.y + s.h + 24) {
+          p.y = Math.ceil((o.y + t.h + 30) / 10) * 10; moved = true;
+        }
+      }
+    }
+    s.el.style.top = p.y + 'px';
+    placed.push(id);
+  }
 }
 
 function curve(x1, y1, x2, y2) {
@@ -373,14 +399,18 @@ function drawEdges(svg, states, running) {
   for (const v of P.doc.validators) for (const w of v.tests_by || []) {
     const pw = P.layout[w]; const pv = P.layout[v.id];
     if (!pw || !pv) continue;
-    const [x1, y1, x2, y2] = [pv.x + BW, pv.y + PORT_Y + 20, pw.x, pw.y + PORT_Y];
+    const [x1, y1, x2, y2] = [pv.x + bw(v.id), pv.y + PORT_Y + 20, pw.x, pw.y + PORT_Y];
     const path = document.createElementNS(ns, 'path');
     path.setAttribute('d', curve(x1, y1, x2, y2)); path.setAttribute('class', 'e tests');
     svg.append(path);
     const t = document.createElementNS(ns, 'text');
-    t.setAttribute('x', (x1 + x2) / 2); t.setAttribute('y', (y1 + y2) / 2 - 8); t.setAttribute('text-anchor', 'middle'); t.setAttribute('class', 'e');
-    t.textContent = '🔒 locked tests';
+    const mx = (x1 + x2) / 2 + 8, my = (y1 + y2) / 2 - 8;
+    t.setAttribute('x', mx); t.setAttribute('y', my); t.setAttribute('text-anchor', 'middle'); t.setAttribute('class', 'e');
+    t.textContent = 'locked tests';
     svg.append(t);
+    const lk = ic('lock', 'e'); lk.setAttribute('width', 11); lk.setAttribute('height', 11);
+    lk.setAttribute('x', mx - (t.getComputedTextLength() || 60) / 2 - 14); lk.setAttribute('y', my - 9.5);
+    svg.append(lk);
   }
 }
 
@@ -393,7 +423,7 @@ function writerCriteria(w) {
 function blockEl(b, kind, st, draw, svg) {
   const pos = P.layout[b.id];
   const writer = kind === 'agent' && isWriter(b);
-  const el = h('div', { class: `block ${kind}` + (writer ? ' tests' : '') + (P.sel === b.id ? ' sel' : ''), style: { left: pos.x + 'px', top: pos.y + 'px' },
+  const el = h('div', { class: `block ${kind}` + (writer ? ' tests' : '') + (P.sel === b.id ? ' sel' : ''), 'data-block': b.id, style: { left: pos.x + 'px', top: pos.y + 'px' },
     onclick: (e) => { e.stopPropagation(); if (P.sel !== b.id) { P.sel = b.id; render(); } } });
   const head = h('div', { class: 'bh' }, h('span', { class: 'kind' }, writer ? 'TESTS' : kind === 'agent' ? 'BUILD' : 'CHECK'),
     h('span', { class: 'mono muted' }, b.id), h('span', { class: 'bname grow' }, b.name));
@@ -411,7 +441,7 @@ function blockEl(b, kind, st, draw, svg) {
           h('span', { class: 'x', title: 'Unassign', onclick: (e) => { e.stopPropagation(); b.requirements = b.requirements.filter((x) => x !== r); touch(); render(); } }, '×')); })
         : h('span', { class: 'placeholder' }, 'Drop requirements here'))
       : h('div', { class: 'small ink2' }, `${(b.checks || []).length} criteria`, (b.feeds || [])[0] ? ` · checks ${(b.feeds || [])[0]}` : h('span', { style: { color: 'var(--warn-ink)' } }, ' · not connected'),
-        (b.tests_by || []).length ? h('div', { class: 'small muted' }, `🔒 tests by ${b.tests_by.join(', ')}`) : null));
+        (b.tests_by || []).length ? h('div', { class: 'small muted' }, ic('lock'), ` tests by ${b.tests_by.join(', ')}`) : null));
   el.append(head, body);
   if (st) {
     if (kind === 'agent') {
@@ -461,7 +491,7 @@ function blockEl(b, kind, st, draw, svg) {
       tmp.remove(); UI.dragging = false;
       const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.block');
       if (!target || target === el) return;
-      const tid = target.querySelector('.mono').textContent;
+      const tid = target.dataset.block;
       const agentId = kind === 'agent' ? b.id : tid;
       const valId = kind === 'validator' ? b.id : tid;
       const val = P.doc.validators.find((x) => x.id === valId); const ag = P.doc.agents.find((x) => x.id === agentId);
@@ -596,10 +626,13 @@ function writerForm(b) {
     h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Model', model)), h('div', { class: 'grow' }, field('Effort', effort))),
     h('div', { class: 'small muted', style: { margin: '-4px 0 8px' } }, MODEL_HINT[b.model] || ''),
     field('Test files it writes', owns, 'locked once written; no builder may own them'),
-    field('Writes tests for', h('div', { class: 'col', style: { gap: '3px' } }, ids.length
-      ? ids.map((c) => h('div', { class: 'small' }, h('span', { class: 'mono' }, c), ' ', h('span', { class: 'ink2' }, crit[c]?.text || '')))
-      : h('span', { class: 'small muted' }, 'The criteria of the checkers wired to it. Drag from its dot to a checker.')),
-      users.length ? `(from ${users.map((v) => v.id).join(', ')})` : null),
+    h('div', { class: 'field' },
+      h('div', { class: 'fold-head' + (P.critOpen ? ' open' : ''), onclick: () => { P.critOpen = !P.critOpen; render(); } },
+        h('span', { class: 'chev' }, '▸'), h('span', { class: 'grow' }, 'Writes tests for'),
+        h('span', { class: 'muted' }, ids.length ? `${ids.length} criteria` + (users.length ? ` · from ${users.map((v) => v.id).join(', ')}` : '') : 'none yet')),
+      P.critOpen ? (ids.length
+        ? h('div', { class: 'crit-ids', title: 'Click one to open its requirement' }, ids.map((c) => h('span', { title: crit[c]?.text || '' }, c)))
+        : h('span', { class: 'small muted' }, 'The criteria of the checkers wired to it. Drag from its dot to a checker.')) : null),
     field('Isolation', iso, b.isolation === 'shared' ? 'works in your checkout' : 'own git worktree and branch'),
     field('Max loops', ml, 'a new loop happens only when you reopen the tests'),
     instructionsField(b, 'e.g. Use pytest. One file per requirement. No network calls in tests.'),

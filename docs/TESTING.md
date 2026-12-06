@@ -62,13 +62,13 @@ ls -la ~/.claude/skills/forge     # should point to path/to/forge/skills/forge
 
 Do these on the demo board first (`tools/demo.sh`, V-01 · `PIPE-V01-2`), then repeat I1–I3 on your forge-test board.
 
-- [ ] I1 · Requirements → open a requirement in a version in planning, whatever its status (draft, reviewed, approved, dropped): **Edit** is there. In a frozen version: "🔒 Locked" instead, and `e` says why.
+- [ ] I1 · Requirements → open a requirement in a version in planning, whatever its status (draft, reviewed, approved, dropped): **Edit** is there. In a frozen version: "Locked" (lock icon) instead, and `e` says why.
 - [ ] I2 · A requirement with two review notes: type an answer in both, click **Save** on only one. Expect: the other answer is still typed, and the header says "1 unsaved". With two unsaved: **Save all answers**.
 - [ ] I3 · The discussion starts collapsed: one line with message count, "Waiting for Claude" or "Concluded". Click it to expand; `c` expands and focuses the reply box.
-- [ ] I4 · Pipeline: `t` adds a **test writer** (dashed), `v` a **checker**, `a` a **builder**. Drag from the test writer's dot to a checker: a dashed "🔒 locked tests" line. The test writer's panel lists the criteria it will write tests for.
+- [ ] I4 · Pipeline: `t` adds a **test writer** (dashed), `v` a **checker**, `a` a **builder**. Drag from the test writer's dot to a checker: a dashed "locked tests" line with a lock icon. The test writer's panel lists the criteria it will write tests for.
 - [ ] I5 · Select a checker → **Extra instructions**: `Use no more than 3 API calls; raise a flag if not done by then` → Save. The block shows "✎ instructions".
-- [ ] I6 · **▶ Start run → Simulate run** on `PIPE-V01-2`. Expect in Runs: AG-3 "WRITE 🔒 locked v1" first; AG-1's first check thrown away with "AG-1 changed locked tests".
-- [ ] I7 · Within 90 s a **Needs you** flag appears (Flags). Open it → **Reopen AG-3's tests** with an empty reason: refused. Type a reason → Reopen. Expect: Runs shows "REOPEN 1 · locked v2" and the 🔒 Locked tests card quotes your reason.
+- [ ] I6 · **▶ Start run → Simulate run** on `PIPE-V01-2`. Expect in Runs: AG-3 "WRITE · locked v1" first; AG-1's first check thrown away with "AG-1 changed locked tests".
+- [ ] I7 · Within 90 s a **Needs you** flag appears (Flags). Open it → **Reopen AG-3's tests** with an empty reason: refused. Type a reason → Reopen. Expect: Runs shows "REOPEN 1 · locked v2" and the Locked tests card quotes your reason.
 - [ ] I8 · The run ends **pass**; the overview's next step is no longer waiting on you.
 
 ## J · Taking things back (free)
@@ -92,6 +92,13 @@ Demo board, Pipeline view.
 - [ ] K2 · Mouse wheel over the canvas: zooms in and out around the cursor; the % in the toolbar follows. `0` back to 100%, `f` or **Fit** shows every block.
 - [ ] K3 · Zoomed out, drag a block and wire two blocks from a dot: both follow the mouse exactly.
 - [ ] K4 · **Simulate run**, wait for it to end. Each block shows "Nk tokens · n loops/checks · x% of the run"; hover it for each loop. The toolbar shows the run's total, which matches Runs and the overview budget card.
+
+## L · Panels, blocks, icons (free)
+
+- [ ] L1 · The » / « button at the bottom of the left menu folds it to its icons (counts become small badges, names show on hover) and back. The Runs list folds the same way. Each stays as you left it after a reload.
+- [ ] L2 · No 🔒 emoji anywhere: locks are line icons in the page's ink (pipeline edges, blocks, Runs, requirements).
+- [ ] L3 · Pipeline: give a builder many requirements and a long name. Expect: the block widens (up to a limit) and grows taller, shows every requirement, and the block below moves down instead of being covered.
+- [ ] L4 · Select a test writer → **Writes tests for** is folded; click it: only criterion IDs, each a link that opens its requirement. Links everywhere are plain text with a thin underline, not blue.
 
 ## E · Stage 2 pipeline ◆
 
