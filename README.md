@@ -26,6 +26,7 @@ On the board:
 - Requirements can have a **group**, a **suggested model** (pre-flight warns on a mismatch) and **hazards**. Requirements → **Dependency map** shows which requirements expect to change the same files.
 - The pipeline has three blocks: a **test writer** turns the criteria into tests before anything is built, Forge **locks** them, **builders** can't change them, and **checkers** run them. If a checker thinks a test is wrong, it asks you (Flags → *The test is right* / *Reopen tests*). Every block takes **extra instructions**.
 - Requirements stay editable until their version is frozen. Discussions start collapsed.
+- When a run ends, Runs shows a **Statistics** table: per block, loops or checks, time, tokens and share, checks passed and failed, result, plus a total row. **Export CSV** downloads it.
 - Every change you make on the board can be undone: **↶ Undo** in the header, `u` or Ctrl+Z. Decisions can be changed or deleted, requirements deleted (Drop keeps them as not wanted), and a frozen version unfrozen until its first run.
 - Press `?` for keyboard shortcuts: `n` new requirement, `j`/`k`/`e`/`a` to move through, edit and approve requirements, `g`+letter to switch views, `Ctrl+S` to save a pipeline.
 

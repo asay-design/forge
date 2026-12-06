@@ -100,6 +100,14 @@ Demo board, Pipeline view.
 - [ ] L3 · Pipeline: give a builder many requirements and a long name. Expect: the block widens (up to a limit) and grows taller, shows every requirement, and the block below moves down instead of being covered.
 - [ ] L4 · Select a test writer → **Writes tests for** is folded; click it: only criterion IDs, each a link that opens its requirement. Links everywhere are plain text with a thin underline, not blue.
 
+## M · Run statistics (free)
+
+Demo board.
+
+- [ ] M1 · During **Simulate run**, watch the Duration tile and the run list for a minute: the time ticks every second and never goes blank.
+- [ ] M2 · When the run ends: Runs shows **Statistics**, one row per block (builders, test writers, checkers) and a Total row. The tokens add up to the Tokens tile; checkers that didn't report tokens show "not reported".
+- [ ] M3 · **Export CSV** downloads `RUN-NNNN-stats.csv` with the same rows; it opens in a spreadsheet.
+
 ## E · Stage 2 pipeline ◆
 
 | # | Do | Expect |

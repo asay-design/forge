@@ -139,12 +139,14 @@ function runDetail(detail) {
         a.spec.role === 'tests' ? h('div', { style: { textAlign: 'right' } }, chip(a.cells.some((c) => c.state === 'pass') ? 'pass' : 'idle', 'test writer')) :
         h('div', { style: { textAlign: 'right' } }, a.cells.length ? chip(a.cells[a.cells.length - 1].state === 'pass' ? 'pass' : a.cells[a.cells.length - 1].state === 'active' && running ? 'active' : 'fail',
           a.cells[a.cells.length - 1].state === 'pass' ? 'done' : a.cells[a.cells.length - 1].state === 'active' && running ? 'working' : a.cells.length >= a.max ? 'budget' : 'failing') : chip('idle', 'waiting'))))),
-      spend.length ? [
+      running && spend.length ? [
         h('div', { class: 'subhead' }, 'Tokens by block'),
         spend.map((a) => h('div', { class: 'hbar', title: `${a.spec.id}: ${a.tokens.toLocaleString()} tokens` },
           h('span', { class: 'mono' }, `${a.spec.id} · ${a.spec.model}`),
           h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${(a.tokens / maxTok) * 100}%` } })),
           h('span', { style: { textAlign: 'right' } }, tok(a.tokens))))] : null),
+
+    running ? null : statsCard(detail),
 
     lockCard(detail),
 
@@ -169,6 +171,88 @@ function runDetail(detail) {
           : h('div', { class: 'small muted' }, 'No prompts recorded for this run.'),
         h('div', { class: 'subhead' }, 'Models used'),
         h('div', { class: 'col', style: { gap: '2px' } }, Object.entries(m.models || {}).map(([k, v]) => h('div', { class: 'small' }, h('span', { class: 'mono' }, k), h('span', { class: 'muted' }, ` → ${v}`)))))));
+}
+
+// one row per block once the run is over: time, loops or checks, tokens and share, checks, result
+function runStats(detail) {
+  const m = detail.meta; const ev = detail.events; const pipe = detail.pipeline;
+  const secs = (a, b) => Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000));
+  const fin = Object.fromEntries((m.agents || []).map((x) => [x.id, x]));
+  const rows = [];
+  for (const a of pipe.agents || []) {
+    let time = 0; const open = {}; let loops = 0; let tokens = null; // null: never reported
+    for (const e of ev) {
+      if (e.agent !== a.id) continue;
+      if (e.kind === 'agent_started') { loops++; open[e.loop] = e.ts; }
+      if (e.kind === 'agent_finished') { if (e.tokens != null) tokens = (tokens || 0) + e.tokens; if (open[e.loop]) time += secs(open[e.loop], e.ts); }
+    }
+    rows.push({ id: a.id, name: a.name || '', kind: a.role === 'tests' ? 'test writer' : 'builder', model: a.model, effort: a.effort,
+      runs: loops, unit: loops === 1 ? 'loop' : 'loops', time, tokens, passed: null, failed: null,
+      result: fin[a.id]?.result || (loops ? 'done' : 'skipped') });
+  }
+  for (const v of pipe.validators || []) {
+    let time = 0; let since = null; let runs = 0; let tokens = null; let passed = 0; let failed = 0; let last = null;
+    for (const e of ev) {
+      if (e.validator !== v.id) continue;
+      if (e.kind === 'validator_started') since = e.ts;
+      if (e.kind === 'validator_result') {
+        runs++; if (e.tokens != null) tokens = (tokens || 0) + e.tokens; passed += (e.passed || []).length; failed += (e.failed || []).length; last = e;
+        if (since) { time += secs(since, e.ts); since = null; }
+      }
+    }
+    rows.push({ id: v.id, name: v.name || '', kind: 'checker', model: v.model, effort: v.effort, runs, unit: runs === 1 ? 'check' : 'checks',
+      time, tokens, passed, failed, result: !last ? 'skipped' : (last.failed || []).length ? 'fail' : 'pass' });
+  }
+  const total = m.tokens?.total ?? (rows.some((r) => r.tokens != null) ? rows.reduce((s, r) => s + (r.tokens || 0), 0) : null);
+  rows.forEach((r) => { r.share = total && r.tokens != null ? (r.tokens / total) * 100 : null; });
+  const sum = (k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
+  const checkers = rows.filter((r) => r.kind === 'checker');
+  return { rows, total: { id: 'Total', name: m.id, kind: '', model: Object.keys(m.tokens?.by_model || {}).join(' + '), effort: '',
+    runs: sum('runs'), time: m.duration_s, tokens: total, share: total ? 100 : null,
+    passed: checkers.length ? sum('passed') : null, failed: checkers.length ? sum('failed') : null, result: m.result } };
+}
+
+function statsCsv(detail) {
+  const { rows, total } = runStats(detail);
+  const q = (x) => (x == null ? '' : /[",\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : String(x));
+  const head = ['run', 'block', 'name', 'kind', 'model', 'effort', 'loops_or_checks', 'active_s', 'tokens', 'share_pct', 'checks_passed', 'checks_failed', 'result'];
+  const line = (r) => [detail.meta.id, r.id, r.name, r.kind, r.model, r.effort, r.runs, r.time, r.tokens, r.share?.toFixed(1), r.passed, r.failed, r.result].map(q).join(',');
+  const totalLine = [detail.meta.id, 'TOTAL', '', '', total.model, '', total.runs, total.time, total.tokens, total.share?.toFixed(1), total.passed, total.failed, total.result].map(q).join(',');
+  return [head.join(','), ...rows.map(line), totalLine].join('\n') + '\n';
+}
+
+function downloadCsv(detail) {
+  const url = URL.createObjectURL(new Blob([statsCsv(detail)], { type: 'text/csv' }));
+  const a = h('a', { href: url, download: `${detail.meta.id}-stats.csv` });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function statsCard(detail) {
+  const { rows, total } = runStats(detail);
+  if (!rows.length) return null;
+  const max = Math.max(1, ...rows.map((r) => r.tokens || 0));
+  const num = (x) => (x == null ? '–' : x.toLocaleString());
+  const res = (r) => chip(r.result === 'pass' || r.result === 'done' ? 'pass' : r.result === 'skipped' ? 'idle' : r.result === 'budget' ? 'warn' : 'fail', r.result);
+  const row = (r, isTotal) => h('tr', { class: isTotal ? 'total' : '' },
+    h('td', null, h('b', { class: 'mono' }, r.id), r.name ? h('div', { class: 'small muted' }, r.name) : null),
+    h('td', null, r.kind || '', h('div', { class: 'small muted mono' }, [r.model, r.effort].filter(Boolean).join(' · '))),
+    h('td', { class: 'num' }, isTotal ? r.runs : `${r.runs} ${r.unit}`),
+    h('td', { class: 'num', title: isTotal ? 'Wall-clock time of the whole run; blocks run in parallel' : 'Time between start and finish, summed over loops' }, dur(r.time)),
+    h('td', { class: 'num', title: `${num(r.tokens)} tokens` }, tok(r.tokens)),
+    h('td', { class: 'share' }, isTotal ? (r.share == null ? '–' : '100%') : r.share == null ? h('span', { class: 'muted small' }, 'not reported') : h('div', { class: 'hbar mini' },
+      h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${(r.tokens / max) * 100}%` } })), h('span', null, `${r.share.toFixed(0)}%`))),
+    h('td', { class: 'num' }, r.passed == null ? '–' : r.passed),
+    h('td', { class: 'num' + (r.failed ? ' bad' : '') }, r.failed == null ? '–' : r.failed),
+    h('td', null, res(r)));
+  return h('div', { class: 'card', style: { padding: '0' } },
+    h('div', { class: 'section-title', style: { padding: '14px 16px 0' } }, h('h2', { class: 'grow' }, 'Statistics'),
+      h('span', { class: 'small muted' }, 'per block, for the whole run'),
+      h('button', { class: 'btn sm', title: `Download ${detail.meta.id}-stats.csv`, onclick: () => downloadCsv(detail) }, '⤓ Export CSV')),
+    h('div', { class: 'stats-wrap' }, h('table', { class: 't stats' },
+      h('tr', null, ['Block', 'Kind · model', 'Loops / checks', 'Time', 'Tokens', 'Share of tokens', 'Passed', 'Failed', 'Result']
+        .map((x, i) => h('th', { class: [2, 3, 4, 6, 7].includes(i) ? 'num' : '' }, x))),
+      rows.map((r) => row(r)), row(total, true))));
 }
 
 // what the test writers locked, every reopen with the user's reason, and any tampering caught

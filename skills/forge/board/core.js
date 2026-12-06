@@ -245,6 +245,7 @@ function render() {
   main.scrollTop = scroll;
   main.querySelectorAll('[data-scroll-key]').forEach((el) => { const v = UI.scrolls[el.dataset.scrollKey]; if (v) [el.scrollLeft, el.scrollTop] = v; });
   linkify(main); linkify($('#top'));
+  fillSince(document);
   if (UI.focus) {
     const el = main.querySelector(`[data-id="${UI.focus}"]`);
     if (el) { UI.focus = null; el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
@@ -320,9 +321,14 @@ function renderLive() {
   if (!el) return;
   el.classList.toggle('off', !S.ok);
   el.lastChild.textContent = S.ok ? `Live · ${Math.max(0, Math.round((Date.now() - S.lastOk) / 1000))}s` : 'Server offline';
-  document.querySelectorAll('[data-since]').forEach((n) => {
+  fillSince(document);
+}
+
+// running timers: filled when drawn, then every second, so a redraw never leaves them blank
+function fillSince(root) {
+  root.querySelectorAll('[data-since]').forEach((n) => {
     const s = Math.round((Date.now() - new Date(n.dataset.since).getTime()) / 1000);
-    n.textContent = dur(s);
+    n.textContent = dur(Math.max(0, s));
   });
 }
 
