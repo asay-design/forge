@@ -365,6 +365,7 @@ const KEYS = [
   ]],
   ['Pipeline', [
     ['a  v  t', 'Add a builder / a checker / a test writer'],
+    ['Mouse wheel  +  -', 'Zoom in / out (0 back to 100%, f fits every block)'],
     ['Ctrl+S', 'Save the pipeline'],
     ['Delete', 'Delete the selected block'],
   ]],
@@ -419,6 +420,10 @@ function onKey(e) {
   if (UI.view === 'pipeline' && P.doc) {
     const kind = { a: 'agent', v: 'validator', t: 'tests' }[k];
     if (kind) { addBlock(kind); render(); }
+    if (k === '+' || k === '=') zoomBy(1.2);
+    if (k === '-') zoomBy(1 / 1.2);
+    if (k === '0') zoomTo(1);
+    if (k === 'f') zoomFit();
     if (k === 'Delete' && P.sel) { if (confirm(`Delete ${P.sel}?`)) removeBlock(P.sel); }
   }
 }

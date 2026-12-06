@@ -170,7 +170,19 @@ table.t tr.click:hover td { background: var(--sunken); }
 .canvas-wrap { flex: 1; min-height: 0; overflow: auto; position: relative; cursor: grab; background:
   radial-gradient(circle, var(--line-2) 1px, transparent 1.2px) 0 0 / 22px 22px, var(--page); }
 .canvas-wrap.panning { cursor: grabbing; user-select: none; }
-.canvas { position: relative; width: 1600px; height: 1000px; }
+.canvas { position: absolute; left: 0; top: 0; width: 1600px; height: 1000px; transform-origin: 0 0; }
+.canvas-sizer { position: relative; }
+.pipe .panel-head { margin: -4px 0 6px; gap: 6px; }
+.pipe .panel-btn { padding: 0 7px; font-size: 14px; line-height: 22px; }
+.pipe .side.strip { padding: 8px 2px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 10px; overflow: hidden; }
+.pipe .side.strip:hover { background: var(--sunken); }
+.pipe .side.strip .vlabel { writing-mode: vertical-rl; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.pipe .side.strip.left .vlabel { transform: rotate(180deg); }
+.pipe .bar .zoom { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; }
+.pipe .bar .zoom .btn { border-radius: 0; }
+.pipe .bar .zoom .zl { min-width: 50px; justify-content: center; font-variant-numeric: tabular-nums; }
+.block .cost { border-radius: 0 0 12px 12px; padding: 5px 12px; border-top: 1px solid var(--line); font-size: 12px; }
+.block .cost .tk { font-weight: 600; font-variant-numeric: tabular-nums; }
 .block { cursor: default; }
 .canvas svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .edges path { fill: none; stroke: var(--line-2); stroke-width: 2; }

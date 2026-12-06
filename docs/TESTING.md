@@ -84,6 +84,15 @@ Demo board (`tools/demo.sh`).
 - [ ] J7 · Edit a requirement on the board, then change the same file in your Claude session, then Undo: refused, naming the file (Undo never overwrites Claude's work).
 - [ ] J8 · On your forge-test board after C4 (V-01 frozen, no run yet): Requirements → **Unfreeze** → back to planning, Edit is back. Freeze again before part E. On the demo's V-01 (it has a run): no Unfreeze.
 
+## K · Pipeline canvas (free)
+
+Demo board, Pipeline view.
+
+- [ ] K1 · Click « on the Requirements panel and » on the inspector: each folds into a thin strip; click a strip to bring it back. Reload: still folded the way you left it.
+- [ ] K2 · Mouse wheel over the canvas: zooms in and out around the cursor; the % in the toolbar follows. `0` back to 100%, `f` or **Fit** shows every block.
+- [ ] K3 · Zoomed out, drag a block and wire two blocks from a dot: both follow the mouse exactly.
+- [ ] K4 · **Simulate run**, wait for it to end. Each block shows "Nk tokens · n loops/checks · x% of the run"; hover it for each loop. The toolbar shows the run's total, which matches Runs and the overview budget card.
+
 ## E · Stage 2 pipeline ◆
 
 | # | Do | Expect |

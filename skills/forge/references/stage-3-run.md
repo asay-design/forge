@@ -30,11 +30,11 @@ for each validator that feeds AG-N:
     prompt RUN VAL-K   → path (logs validator_started)
     Agent(model, effort, prompt = file contents)  → JSON
     write the JSON to runs/RUN/results/VAL-K-L.json
-    validator-result RUN VAL-K runs/RUN/results/VAL-K-L.json
+    validator-result RUN VAL-K runs/RUN/results/VAL-K-L.json --tokens T
 ```
 
 - Pass the block's `model` and `effort` on the Agent call: the user chose them in the pipeline, which is an explicit instruction.
-- `T` is the `total_tokens` from the agent's completion notice; omit it if you don't have it.
+- `T` is the `total_tokens` from that agent's (or checker's) completion notice; omit it if you don't have it. The board shows each block's tokens on the pipeline after a run, and they count toward the budget.
 - `validator-result` prints a verdict per agent: `LOOP` (render the next prompt — it automatically includes the open flags), `DONE`, `BUDGET` (stop that agent), or `WAIT` (a test dispute needs the user; see 3.3b).
 - Before reading a checker's result, `validator-result` compares the locked tests in the builder's worktree. If any changed, the result is **void**: a `locked-tests` flag goes to the builder with the restore command, and the verdict is `LOOP`.
 - Each loop is a **fresh** agent with a freshly rendered prompt, so every prompt that ran is saved under `runs/RUN/prompts/` and the run can be replayed.

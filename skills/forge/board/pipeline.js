@@ -4,7 +4,10 @@
 const BW = 232, PORT_Y = 25;
 const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const P = { id: null, doc: null, layout: null, dirty: false, sel: null, forVersion: null };
+const P = { id: null, doc: null, layout: null, dirty: false, sel: null, forVersion: null,
+  zoom: +localStorage.getItem('forge.zoom') || 1,
+  hide: JSON.parse(localStorage.getItem('forge.pipePanels') || '{}') }; // {left, right}: collapsed side panels
+const ZMIN = 0.3, ZMAX = 2;
 
 function pipelinesOf(vid) {
   return Object.entries(D().pipelines).filter(([, p]) => p.doc.version === vid).map(([id]) => id).sort();
@@ -86,6 +89,11 @@ function blockStates(detail) {
   const cur = {};
   const wr = new Set((pipe.agents || []).filter(isWriter).map((a) => a.id));
   for (const a of pipe.agents || []) out[a.id] = { loops: [], max: maxOf(a) };
+  const tok = {}; // block id -> tokens reported per execution (null when not reported)
+  for (const e of detail.events) {
+    if (e.kind === 'agent_finished') (tok[e.agent] = tok[e.agent] || []).push(e.tokens ?? null);
+    if (e.kind === 'validator_result') (tok[e.validator] = tok[e.validator] || []).push(e.tokens ?? null);
+  }
   for (const e of detail.events) {
     if (e.kind === 'agent_started' && out[e.agent]) { cur[e.agent] = e.loop; out[e.agent].loops[e.loop - 1] = 'active'; out[e.agent].phase = wr.has(e.agent) ? 'writing tests' : 'building'; }
     if (e.kind === 'agent_finished' && out[e.agent]) { out[e.agent].phase = wr.has(e.agent) ? 'waiting to lock' : 'validating'; }
@@ -111,6 +119,13 @@ function blockStates(detail) {
     if (!running && s.state === 'active') s.state = 'idle';
     s.label = !s.loops.length ? 'not run' : s.state === 'active' ? `loop ${s.loops.length} · ${s.phase}` : `${s.loops.length}/${s.max} loops · ${s.state === 'pass' ? 'passing' : 'failing'}`;
   }
+  const total = Object.values(tok).flat().reduce((n, t) => n + (t || 0), 0);
+  for (const [id, ts] of Object.entries(tok)) {
+    if (!out[id]) continue;
+    const known = ts.filter((t) => t != null);
+    out[id].cost = { each: ts, tokens: known.length ? known.reduce((n, t) => n + t, 0) : null, missing: ts.length - known.length, total };
+  }
+  out._tokens = total;
   return out;
 }
 
@@ -135,10 +150,25 @@ function viewPipeline() {
   }
   const detail = UI.runDetail && UI.runDetail.meta.pipeline === P.id && !P.dirty ? UI.runDetail : null;
   const states = blockStates(detail);
-  return h('div', { class: 'pipe' }, palette(), h('div', { class: 'center' }, pipeBar(pids, detail), canvas(states, detail)), inspector());
+  return h('div', { class: 'pipe', style: { gridTemplateColumns: `${P.hide.left ? 34 : 220}px minmax(360px, 1fr) ${P.hide.right ? 34 : 320}px` } },
+    P.hide.left ? strip('left', 'Requirements') : palette(),
+    h('div', { class: 'center' }, pipeBar(pids, detail, states._tokens), canvas(states, detail)),
+    P.hide.right ? strip('right', P.sel ? `Inspector · ${P.sel}` : 'Inspector') : inspector());
 }
 
-function pipeBar(pids, detail) {
+function togglePanel(side) {
+  P.hide[side] = !P.hide[side];
+  localStorage.setItem('forge.pipePanels', JSON.stringify(P.hide));
+  render();
+}
+const panelBtn = (side) => h('button', { class: 'btn sm ghost panel-btn', title: P.hide[side] ? 'Show this panel' : 'Hide this panel', onclick: (e) => { e.stopPropagation(); togglePanel(side); } },
+  (side === 'left') === !!P.hide[side] ? '»' : '«');
+function strip(side, label) {
+  return h('aside', { class: 'side strip ' + side, title: `Show ${label.split(' ·')[0].toLowerCase()}`, onclick: () => togglePanel(side) },
+    panelBtn(side), h('div', { class: 'vlabel' }, label));
+}
+
+function pipeBar(pids, detail, runTokens) {
   const used = P.id ? D().pipelines[P.id]?.used_by || [] : [];
   const sel = h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => {
     if (P.dirty && !confirm('Discard unsaved changes?')) { e.target.value = P.id || ''; return; }
@@ -153,7 +183,13 @@ function pipeBar(pids, detail) {
     h('button', { class: 'btn sm', title: 'v', onclick: () => { addBlock('validator'); render(); } }, '+ Checker'),
     h('button', { class: 'btn sm', title: 't', onclick: () => { addBlock('tests'); render(); } }, '+ Test writer'),
     h('div', { class: 'grow' }),
-    detail ? h('span', { class: 'small muted' }, `Showing ${detail.meta.id} on the blocks`) : null,
+    detail ? h('span', { class: 'small muted' }, `Showing ${detail.meta.id} on the blocks`,
+      runTokens ? h('span', { class: 'ink2' }, ` · ${tok(runTokens)} tokens`) : null) : null,
+    h('div', { class: 'zoom' },
+      h('button', { class: 'btn sm ghost', title: 'Zoom out (−, or the mouse wheel)', onclick: () => zoomBy(1 / 1.2) }, '−'),
+      h('button', { class: 'btn sm ghost zl', id: 'zoomlbl', title: 'Back to 100% (0)', onclick: () => zoomTo(1) }, `${Math.round(P.zoom * 100)}%`),
+      h('button', { class: 'btn sm ghost', title: 'Zoom in (+, or the mouse wheel)', onclick: () => zoomBy(1.2) }, '+'),
+      h('button', { class: 'btn sm ghost', title: 'Fit every block in view (f)', onclick: zoomFit }, 'Fit')),
     P.dirty ? h('span', { class: 'dirty' }, '● unsaved') : null,
     P.dirty && P.id ? h('button', { class: 'btn sm ghost', onclick: () => { loadDraft(P.id); render(); } }, 'Discard') : null,
     h('button', { class: 'btn sm' + (P.dirty ? ' primary' : ''), disabled: !P.dirty, onclick: savePipeline }, used.length && P.dirty ? 'Save as revision' : 'Save'),
@@ -202,7 +238,7 @@ function palette() {
     h('span', { class: 'grow' }), hintChip(r, P.doc.agents.find((a) => a.id === owner[r.id])?.model), hazardChip(r.id)),
   h('div', { style: { fontFamily: 'system-ui', fontSize: '12px', color: 'var(--ink-2)' } }, r.title)));
   return h('aside', { class: 'side' },
-    h('h3', null, 'Requirements'),
+    h('div', { class: 'row panel-head' }, h('h3', { class: 'grow' }, 'Requirements'), panelBtn('left')),
     h('p', { class: 'small muted', style: { margin: '4px 0 10px' } }, 'Drag onto a builder to assign. Drag a group name to assign the whole group.'),
     reqs.length ? names.map((g) => h('div', { class: 'pgroup' },
       names.length > 1 || g !== 'Ungrouped' ? h('div', { class: 'pghead', draggable: true, title: `Drag to assign all of ${g}`,
@@ -219,18 +255,27 @@ function palette() {
       h('li', null, h('b', null, 'Builder'), ' writes the code. It can’t change the locked tests.'),
       h('li', null, h('b', null, 'Checker'), ' runs the locked tests on a builder’s work and sends flags back. If a test looks wrong, it asks you instead.'),
       h('li', null, 'Wire them by dragging from a block’s dot: test writer → checker → builder.'),
-      h('li', null, 'Keys: a builder · v checker · t test writer · Ctrl+S save · Del delete · ? all keys')));
+      h('li', null, 'Mouse wheel zooms; drag empty space to move around. The « » buttons hide the side panels.'),
+      h('li', null, 'Keys: a builder · v checker · t test writer · + − zoom · f fit · Ctrl+S save · Del delete · ? all keys')));
 }
 
 // ---------------------------------------------------------------- canvas
 function canvas(states, detail) {
-  const isBg = (t) => t === wrap || t === cv || t.tagName === 'svg';
-  const wrap = h('div', { class: 'canvas-wrap', title: 'Drag empty space to move around', 'data-scroll-key': 'canvas:' + (P.id || 'new') });
+  const isBg = (t) => t === wrap || t === sizer || t === cv || t.tagName === 'svg';
+  const wrap = h('div', { class: 'canvas-wrap', title: 'Drag empty space to move around · mouse wheel to zoom', 'data-scroll-key': 'canvas:' + (P.id || 'new') });
   // the canvas is always a screen larger than the furthest block, so there is room to grow
   const pts = Object.values(P.layout);
-  const cv = h('div', { class: 'canvas', style: {
-    width: Math.max(1600, ...pts.map((p) => p.x + BW + 800)) + 'px',
-    height: Math.max(1000, ...pts.map((p) => p.y + 700)) + 'px' } });
+  const W = Math.max(1600, ...pts.map((p) => p.x + BW + 800)), H = Math.max(1000, ...pts.map((p) => p.y + 700));
+  const cv = h('div', { class: 'canvas', 'data-w': W, 'data-h': H, style: { width: W + 'px', height: H + 'px' } });
+  // the sizer has the zoomed size, so the scrollbars match what you see
+  const sizer = h('div', { class: 'canvas-sizer' }, cv);
+  applyZoom(sizer);
+  wrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    const r = wrap.getBoundingClientRect();
+    zoomAt(wrap, P.zoom * Math.exp(-dy * 0.0015), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
   // drag empty space to pan; a click without moving clears the selection
   wrap.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !isBg(e.target)) return;
@@ -254,9 +299,47 @@ function canvas(states, detail) {
   const draw = () => drawEdges(svg, states, running);
   for (const a of P.doc.agents) cv.append(blockEl(a, 'agent', states[a.id], draw, svg));
   for (const v of P.doc.validators) cv.append(blockEl(v, 'validator', states[v.id], draw, svg));
-  wrap.append(cv);
+  wrap.append(sizer);
   queueMicrotask(draw); // once render() has attached the view (rAF waits while the tab is hidden)
   return wrap;
+}
+
+// ---------------------------------------------------------------- zoom
+function applyZoom(sizer) {
+  const cv = sizer.firstChild;
+  sizer.style.width = cv.dataset.w * P.zoom + 'px'; sizer.style.height = cv.dataset.h * P.zoom + 'px';
+  cv.style.transform = `scale(${P.zoom})`;
+  const l = document.getElementById('zoomlbl'); if (l) l.textContent = `${Math.round(P.zoom * 100)}%`;
+}
+// zoom keeping the canvas point under (mx, my) — the cursor, or the middle of the view — where it is
+function zoomAt(wrap, z, mx, my) {
+  z = Math.min(ZMAX, Math.max(ZMIN, Math.round(z * 100) / 100));
+  const old = P.zoom; if (z === old) return;
+  const cx = (wrap.scrollLeft + mx) / old, cy = (wrap.scrollTop + my) / old;
+  P.zoom = z; localStorage.setItem('forge.zoom', z);
+  applyZoom(wrap.firstChild);
+  wrap.scrollLeft = cx * z - mx; wrap.scrollTop = cy * z - my;
+}
+function zoomTo(z) { const w = $('.canvas-wrap'); if (w) zoomAt(w, z, w.clientWidth / 2, w.clientHeight / 2); }
+function zoomBy(f) { zoomTo(P.zoom * f); }
+function zoomFit() {
+  const w = $('.canvas-wrap'); const bs = [...(w?.querySelectorAll('.block') || [])];
+  if (!bs.length) return;
+  const x0 = Math.min(...bs.map((b) => b.offsetLeft)) - 30, y0 = Math.min(...bs.map((b) => b.offsetTop)) - 30;
+  const x1 = Math.max(...bs.map((b) => b.offsetLeft + b.offsetWidth)) + 30, y1 = Math.max(...bs.map((b) => b.offsetTop + b.offsetHeight)) + 30;
+  const z = Math.min(ZMAX, Math.max(ZMIN, Math.floor(Math.min(w.clientWidth / (x1 - x0), w.clientHeight / (y1 - y0), 1) * 100) / 100));
+  P.zoom = z; localStorage.setItem('forge.zoom', z);
+  applyZoom(w.firstChild);
+  w.scrollLeft = x0 * z; w.scrollTop = y0 * z;
+}
+
+function costEl(c, kind) {
+  const n = c.each.length; const what = kind === 'validator' ? `check${n === 1 ? '' : 's'}` : `loop${n === 1 ? '' : 's'}`;
+  const pct = c.tokens && c.total ? Math.round(c.tokens / c.total * 100) : null;
+  const per = c.each.map((t, i) => `${kind === 'validator' ? 'Check' : 'Loop'} ${i + 1}: ${t == null ? 'not reported' : t.toLocaleString() + ' tokens'}`).join('\n');
+  return h('div', { class: 'cost', title: per + (c.missing ? `\n${c.missing} not reported: the real cost is higher` : '') },
+    h('span', { class: 'tk' }, c.tokens == null ? '– tokens' : `${tok(c.tokens)} tokens`),
+    h('span', { class: 'muted' }, ` · ${n} ${what}` + (pct != null ? ` · ${pct}% of the run` : '') + (c.missing && c.tokens != null ? ' · some not reported' : '')));
 }
 
 function portXY(id) {
@@ -337,6 +420,7 @@ function blockEl(b, kind, st, draw, svg) {
     } else {
       el.append(h('div', { class: `state ${st.state}` }, st.label));
     }
+    if (st.cost) el.append(costEl(st.cost, kind));
   }
   const port = h('div', { class: 'port', title: writer ? 'Drag to the checker that runs these tests' : kind === 'agent' ? 'Drag to the checker that judges this builder' : 'Drag to the builder it checks, or to the test writer whose tests it runs' });
   el.append(port);
@@ -348,8 +432,8 @@ function blockEl(b, kind, st, draw, svg) {
     const sx = e.clientX, sy = e.clientY, ox = pos.x, oy = pos.y;
     UI.dragging = true; let moved = false;
     const mv = (ev) => {
-      pos.x = Math.max(0, Math.round((ox + ev.clientX - sx) / 10) * 10);
-      pos.y = Math.max(0, Math.round((oy + ev.clientY - sy) / 10) * 10);
+      pos.x = Math.max(0, Math.round((ox + (ev.clientX - sx) / P.zoom) / 10) * 10);
+      pos.y = Math.max(0, Math.round((oy + (ev.clientY - sy) / P.zoom) / 10) * 10);
       el.style.left = pos.x + 'px'; el.style.top = pos.y + 'px'; moved = true; draw();
     };
     const up = () => {
@@ -369,7 +453,7 @@ function blockEl(b, kind, st, draw, svg) {
     const [x0, y0] = portXY(b.id);
     const box = svg.getBoundingClientRect();
     const mv = (ev) => {
-      const x = ev.clientX - box.left, y = ev.clientY - box.top;
+      const x = (ev.clientX - box.left) / P.zoom, y = (ev.clientY - box.top) / P.zoom;
       tmp.setAttribute('d', kind === 'agent' ? curve(x0, y0, x, y) : curve(x, y, x0, y0));
     };
     const up = (ev) => {
@@ -436,6 +520,7 @@ function inspector() {
   const b = P.sel && block(P.sel);
   const chk = P.id ? D().pipelines[P.id]?.check : null;
   return h('aside', { class: 'side right inspector' },
+    h('div', { class: 'row panel-head' }, panelBtn('right'), h('span', { class: 'grow small muted' }, b ? 'Selected block' : 'Pipeline')),
     b ? (isWriter(b) ? writerForm(b) : P.doc.agents.includes(b) ? agentForm(b) : validatorForm(b)) : pipelineForm(),
     h('div', { class: 'section-title', style: { marginTop: '22px' } }, h('h3', { class: 'grow' }, 'Pre-flight checks')),
     P.dirty ? h('div', { class: 'small muted' }, 'Save to re-run the checks on your changes.') : null,

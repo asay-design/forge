@@ -146,7 +146,8 @@ def main():
                 rf = fg.p("runs", run, "results", f"{v['id']}-{loop}.json")
                 with open(rf, "w") as fh:
                     json.dump(res, fh)
-                verdict = forge("validator-result", run, v["id"], rf).split(":")[1].split("·")[0].strip()
+                verdict = forge("validator-result", run, v["id"], rf, "--tokens", str(rnd.randint(4, 15) * 1000)
+                                ).split(":")[1].split("·")[0].strip()
                 for f, text in saved.items():
                     with open(f, "w") as fh:
                         fh.write(text)

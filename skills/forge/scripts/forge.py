@@ -1279,7 +1279,7 @@ def cmd_event(a):
 
 
 def tokens_used(ev):
-    return sum(e.get("tokens") or 0 for e in ev if e["kind"] == "agent_finished")
+    return sum(e.get("tokens") or 0 for e in ev if e["kind"] in ("agent_finished", "validator_result"))
 
 
 LOCK_FLAG = "locked-tests"  # criterion of the flag a builder gets for touching locked tests
@@ -1320,7 +1320,8 @@ def cmd_validator_result(a):
         warned = [f for f in warned if f["criterion"] not in held]
     emit(a.run, "validator_result", validator=x["id"], passed=passed,
          failed=[f["criterion"] for f in failed], warned=[f["criterion"] for f in warned],
-         disputed=[d["criterion"] for d in disputes] or None, void=True if breaks else None, log=res.get("log"))
+         disputed=[d["criterion"] for d in disputes] or None, void=True if breaks else None, log=res.get("log"),
+         tokens=a.tokens)
     # An open flag on the same criterion is the same problem, even if an earlier run raised it:
     # carry it into this run instead of opening a duplicate, so its history stays in one place.
     checked = set(x.get("checks") or []) | {x["id"]}
@@ -1407,7 +1408,8 @@ def cmd_run_finish(a):
     vals = []
     for x in pipe.get("validators") or []:
         rs = [e for e in ev if e["kind"] == "validator_result" and e.get("validator") == x["id"]]
-        vals.append({"id": x["id"], "executions": len(rs),
+        vtok = [e.get("tokens") for e in rs if e.get("tokens")]
+        vals.append({"id": x["id"], "executions": len(rs), "tokens": sum(vtok) if vtok else None,
                      "passed": sum(len(e.get("passed") or []) for e in rs),
                      "failed": sum(len(e.get("failed") or []) for e in rs)})
         for e in rs:
@@ -1430,9 +1432,9 @@ def cmd_run_finish(a):
     ended = now()
     dur = int((dt.datetime.strptime(ended, "%Y-%m-%dT%H:%M:%SZ") - start).total_seconds())
     by_model = {}
-    for ag, spec in zip(agents, pipe.get("agents") or []):
-        if ag["tokens"]:
-            by_model[spec["model"]] = by_model.get(spec["model"], 0) + ag["tokens"]
+    for blk, spec in [*zip(agents, pipe.get("agents") or []), *zip(vals, pipe.get("validators") or [])]:
+        if blk["tokens"]:
+            by_model[spec["model"]] = by_model.get(spec["model"], 0) + blk["tokens"]
     total = sum(by_model.values()) if by_model else None
     contract = load_contract(a.run)
     tampered = [e for e in ev if e["kind"] == "tests_tampered"]
@@ -1508,7 +1510,8 @@ def main():
     s = sub.add_parser("event"); s.add_argument("run"); s.add_argument("kind"); s.add_argument("fields", nargs="*")
     s.set_defaults(fn=cmd_event)
     s = sub.add_parser("validator-result"); s.add_argument("run"); s.add_argument("validator")
-    s.add_argument("file"); s.set_defaults(fn=cmd_validator_result)
+    s.add_argument("file"); s.add_argument("--tokens", type=int, help="the checker's total_tokens, when known")
+    s.set_defaults(fn=cmd_validator_result)
     s = sub.add_parser("tests", help="locked tests of a run: status, lock, reopen, uphold")
     s.add_argument("run"); s.add_argument("action", nargs="?", default="status", choices=("status", "lock", "reopen", "uphold"))
     s.add_argument("agent", nargs="?"); s.add_argument("--reason")

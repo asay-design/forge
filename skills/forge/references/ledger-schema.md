@@ -250,7 +250,7 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 | `started`, `ended`, `duration_s` | |
 | `result` | `pass` · `fail` · `budget` · `aborted` |
 | `agents[]` | `{id, loops, tokens, result}` |
-| `validators[]` | `{id, executions, passed, failed}` |
+| `validators[]` | `{id, executions, tokens, passed, failed}` |
 | `flags` | `{opened: [...], resolved: [...], still_open: [...]}` |
 | `tokens` | `{total, by_model}` (see Q4) |
 
@@ -264,7 +264,7 @@ The graph you build on the board. Editing a pipeline after a run has used it cre
 |---|---|
 | `run_started` / `run_finished` | `result` |
 | `agent_started` / `agent_finished` | `agent`, `loop`, `tokens` |
-| `validator_started` / `validator_result` | `validator`, `passed[]`, `failed[]`, `warned[]`, `log` |
+| `validator_started` / `validator_result` | `validator`, `passed[]`, `failed[]`, `warned[]`, `log`, `tokens` |
 | `flag_opened` / `flag_resolved` / `flag_carried` | `flag` |
 | `loop` | `agent`, `loop`, `reason` (which flags it is fixing) |
 | `warning` | `message` |
@@ -384,3 +384,4 @@ A thread is **waiting for Claude** when its last line is a user `message`. `forg
 | **Unfreeze** a frozen version until its first run | Freezing is a step you can take back until something has been built against it |
 | **Change** a resolved hazard; **Withdraw** your last discussion message (or conclusion) until Claude answers it | The remaining one-way steps before a run |
 | Not undoable on purpose | Runs, test rulings during a run, and releasing a version: they are the record of what happened |
+| `validator-result … --tokens T`; `validators[].tokens` in `run.yaml` | Checkers cost tokens too: they count toward the run and version budgets, and the pipeline shows each block's cost after a run |
