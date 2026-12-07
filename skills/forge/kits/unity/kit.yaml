@@ -1,0 +1,44 @@
+name: unity
+version: "1.0"
+area: game development
+description: Unity projects. EditMode (and optionally PlayMode) tests in batch mode through the unity CLI; compiler warnings from Logs/Editor.log.
+tools:
+  unity: ["unity", "~/.local/bin/unity"]
+settings:
+  test_mode: EditMode        # EditMode or PlayMode
+  timeout_s: 1500
+checks:
+  tests:
+    description: Unity Test Framework tests named test_REQ_NNN_x_…, in batch mode; a JUnit report
+    command: ["{unity}", "test", "{root}", "--mode", "{settings.test_mode}", "--report-format", "junit", "-o", "{out}/results.xml", "--non-interactive", "--no-banner", "--no-color", "--timeout", "{settings.timeout_s}"]
+    reader: parse_unity.py
+    ok_exit: [0, 8]
+    timeout: 1800
+pipelines:
+  feature:
+    description: a test writer (EditMode tests), then one builder; a script runs the tests in batch mode
+    agents:
+      - {id: AG-1, name: Tests, role: tests, owns: ["Assets/Tests/**"], model: sonnet, effort: medium}
+      - {id: AG-2, name: Builder, role: build, after: [AG-1], model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Tests, kind: script, run: [tests], feeds: AG-2}
+  fix:
+    description: one builder fixes it and adds a regression test
+    agents:
+      - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Tests, kind: script, run: [tests], feeds: AG-1}
+validation_media:
+  - open the project in Unity and press Play (`unity open .`)
+explain_with:
+  - which GameObjects and components take part, and which scripts drive them
+  - the order things happen in a frame (Update, FixedUpdate, events)
+user_decisions:
+  - how the game feels: controls, camera, difficulty, timings
+  - art and audio style
+  - target platforms
+needs_approval:
+  - changes to ProjectSettings or package versions
+weak_at:
+  - level layout and scene composition in the Editor (suggest you do these blocks)
+estimates: {tests: 40000, build: 70000, review: 8000, draft: 25000, explain: 6000, chat: 12000}

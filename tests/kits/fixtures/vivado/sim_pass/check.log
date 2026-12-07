@@ -1,0 +1,9 @@
+FORGE_BENCH tb_counter
+INFO: [VRFC 10-311] analyzing module counter
+WARNING: [VRFC 10-3091] actual bit length 32 differs from formal bit length 4 for port 'q' [/work/rtl/top.sv:12]
+FORGE_TEST PASS test_REQ_001_a_counts_up
+FORGE_TEST FAIL test_REQ_001_b_wraps_to_zero expected 0 got 15
+FORGE_TEST PASS test_REQ_001_c_holds_when_disabled
+FORGE_BENCH_END tb_counter
+FORGE_BENCH tb_silent
+FORGE_BENCH_END tb_silent

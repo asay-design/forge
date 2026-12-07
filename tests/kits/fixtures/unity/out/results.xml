@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="forge-unity" tests="2" failures="1" errors="0" skipped="0" time="0.024">
+  <testsuite name="ScoreTests" tests="2" failures="1" errors="0" skipped="0" time="0.024">
+    <testcase name="test_REQ_001_a_adds_two_scores" classname="ScoreTests" time="0.015" />
+    <testcase name="test_REQ_001_b_doubles_a_score" classname="ScoreTests" time="0.009">
+      <failure message="Expected: 8&#10;  But was:  9" type="Failed">at ScoreTests.test_REQ_001_b_doubles_a_score () [0x00000] in /tmp/forge-unity/Assets/Tests/EditMode/ScoreTests.cs:14</failure>
+      <system-out>Saving results to: /tmp/unity-test-75823a47/results.xml</system-out>
+    </testcase>
+  </testsuite>
+</testsuites>

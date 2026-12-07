@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="blender">
+  <testcase classname="test_scene.py" name="test_REQ_001_a_scene_has_a_crate" time="0.016"></testcase>
+  <testcase classname="test_scene.py" name="test_REQ_001_b_crate_sits_on_the_floor" time="0.000"><failure message="crate centre at z=1.0, expected 2.0">crate centre at z=1.0, expected 2.0</failure></testcase>
+</testsuite>

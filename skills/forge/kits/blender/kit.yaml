@@ -1,0 +1,51 @@
+name: blender
+version: "1.0"
+area: 3d
+description: Blender projects (models, scenes, add-ons, scripted generation). Checks run inside Blender in the background.
+tools:
+  blender: ["blender", "/snap/bin/blender", "/usr/bin/blender", "~/blender*/blender", "/opt/blender*/blender"]
+settings:
+  blend_file: ""             # the .blend the checks open fresh for each test (empty: factory scene)
+  tests_path: blender_tests  # folder with test_*.py; functions test_REQ_NNN_x_… use bpy
+  render_frame: 1
+checks:
+  checks:
+    description: every test_* function in blender_tests/ inside Blender, one fresh scene each
+    command: ["{blender}", "-b", "--factory-startup", "--python-exit-code", "1", "-P", "{kit}/forge_checks.py", "--", "--root", "{root}", "--out", "{out}", "--tests={settings.tests_path}", "--blend={settings.blend_file}"]
+    reader: parse_blender.py
+    ok_exit: [0, 1]
+    timeout: 1200
+  preview:
+    description: render one frame of the .blend file for you to look at (validation)
+    command: ["{blender}", "-b", "{root}/{settings.blend_file}", "-o", "{out}/preview_", "-F", "PNG", "-f", "{settings.render_frame}"]
+    reader: parse_blender.py
+    reader_settings: {mode: render}
+    timeout: 1800
+pipelines:
+  feature:
+    description: a check writer, then one builder (Python with bpy, or the .blend itself); a script runs the checks
+    agents:
+      - {id: AG-1, name: Checks, role: tests, owns: ["blender_tests/**"], model: sonnet, effort: medium}
+      - {id: AG-2, name: Builder, role: build, after: [AG-1], model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Checks, kind: script, run: [checks], feeds: AG-2}
+  fix:
+    description: one builder fixes it and adds a check
+    agents:
+      - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Checks, kind: script, run: [checks], feeds: AG-1}
+validation_media:
+  - the preview render (check `preview`)
+  - open the .blend file in Blender
+explain_with:
+  - the scene graph: objects, modifiers, materials and how they are generated
+  - which script builds which part
+user_decisions:
+  - the look: proportions, materials, lighting, camera
+  - polygon or texture budgets
+needs_approval:
+  - overwriting a hand-made .blend file
+weak_at:
+  - hand modelling and sculpting (Claude works through Python; suggest you do these blocks)
+estimates: {tests: 30000, build: 60000, review: 8000, draft: 25000, explain: 6000, chat: 12000}

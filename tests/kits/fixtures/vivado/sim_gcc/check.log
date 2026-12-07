@@ -1,0 +1,24 @@
+$ /path/to/forge/.venv/bin/python /tmp/forge-viv-0ygsc0ev/.forge/kit/vivado-fpga/vivado_sim.py --root /tmp/forge-viv-0ygsc0ev --out /tmp/forge-viv-0ygsc0ev/out/sim --vivado /tools/Xilinx/2025.2/Vivado/bin/vivado --settings /tmp/forge-viv-0ygsc0ev/out/sim/settings.json
+FORGE_BENCH tb_counter
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "/tmp/forge-viv-0ygsc0ev/rtl/counter.sv" into library work
+INFO: [VRFC 10-311] analyzing module counter
+INFO: [VRFC 10-2263] Analyzing SystemVerilog file "/tmp/forge-viv-0ygsc0ev/tb/tb_counter.sv" into library work
+INFO: [VRFC 10-311] analyzing module tb_counter
+Vivado Simulator v2025.2
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+Copyright 2022-2025 Advanced Micro Devices, Inc. All Rights Reserved.
+Running: /tools/Xilinx/2025.2/Vivado/bin/unwrapped/lnx64.o/xelab tb_counter -debug off -s tb_counter_snap 
+Multi-threading is on. Using 26 slave threads.
+WARNING: [XSIM 43-3431] One or more environment variables have been detected which affect the operation of the C compiler. These are typically not set in standard installations and are not tested by AMD, however they may be appropriate for your system, so the flow will attempt to continue.  If errors occur, try running xelab with the "-mt off -v 1" switches to see more information from the C compiler. The following environment variables have been detected:
+    LIBRARY_PATH
+Starting static elaboration
+Pass Through NonSizing Optimizer
+Completed static elaboration
+Starting simulation data flow analysis
+Completed simulation data flow analysis
+Time Resolution for simulation is 1ps
+ERROR: [XSIM 43-3388] /usr/bin/gcc not found, please install GCC for your Linux distribution.
+ERROR: [XSIM 43-3915] Encountered a fatal error. Cannot continue. Exiting... 
+FORGE_NOTE the Vivado simulator compiles with the system GCC at /usr/bin/gcc, which is not installed: install it (e.g. `sudo apt install gcc`) and run the check again
+FORGE_TEST FAIL tb_counter xelab failed: ERROR: [XSIM 43-3388] /usr/bin/gcc not found, please install GCC for your Linux distribution.
+FORGE_BENCH_END tb_counter

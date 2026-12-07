@@ -1,0 +1,72 @@
+name: vivado-fpga
+version: "1.0"
+area: fpga
+description: FPGA designs in Vivado (non-project mode). Simulation with xsim, synthesis and implementation with reports.
+tools:
+  vivado: ["vivado", "/tools/Xilinx/*/Vivado/bin/vivado", "/opt/Xilinx/Vivado/*/bin/vivado"]
+settings:
+  part: ""                   # e.g. xczu3eg-sbva484-1-e
+  top: ""                    # top module of the design
+  sources: ["rtl/**/*.v", "rtl/**/*.sv", "rtl/**/*.vhd"]
+  testbenches: ["tb/tb_*.sv", "tb/tb_*.v"]
+  constraints: ["constr/*.xdc"]
+  impl_stage: route          # synth (faster) or route
+  sim_time: all
+  waveforms: false           # true: keep a .wdb per testbench for the user to open
+checks:
+  sim:
+    description: every testbench in xsim; lines `FORGE_TEST PASS|FAIL test_REQ_NNN_x_…` are the results
+    command: ["{python}", "{kit}/vivado_sim.py", "--root", "{root}", "--out", "{out}", "--vivado", "{vivado}", "--settings", "{settings_file}"]
+    reader: parse_vivado.py
+    reader_settings: {mode: sim}
+    ok_exit: [0, 1]
+    timeout: 1800
+  impl:
+    description: synthesis (and place and route) with timing, utilisation and every warning
+    command: ["{python}", "{kit}/vivado_impl.py", "--root", "{root}", "--out", "{out}", "--vivado", "{vivado}", "--settings", "{settings_file}"]
+    reader: parse_vivado.py
+    reader_settings: {mode: impl}
+    ok_exit: [0, 1]
+    timeout: 5400
+pipelines:
+  module:
+    description: a testbench writer, then the RTL builder; scripts simulate and implement
+    agents:
+      - {id: AG-1, name: Testbench, role: tests, owns: ["tb/**"], model: sonnet, effort: medium}
+      - {id: AG-2, name: RTL, role: build, after: [AG-1], model: sonnet, effort: high}
+    checks:
+      - {id: CHK-1, name: Simulation, kind: script, run: [sim], feeds: AG-2}
+      - {id: CHK-2, name: Implementation, kind: script, run: [impl], feeds: AG-2}
+  fix:
+    description: one builder fixes RTL and its testbench; scripts simulate and implement
+    agents:
+      - {id: AG-1, name: RTL, role: build, model: sonnet, effort: high}
+    checks:
+      - {id: CHK-1, name: Simulation, kind: script, run: [sim], feeds: AG-1}
+      - {id: CHK-2, name: Implementation, kind: script, run: [impl], feeds: AG-1}
+  two_modules:
+    description: testbenches first, then two RTL builders in parallel
+    agents:
+      - {id: AG-1, name: Testbenches, role: tests, owns: ["tb/**"], model: sonnet, effort: medium}
+      - {id: AG-2, name: RTL A, role: build, after: [AG-1], model: sonnet, effort: high}
+      - {id: AG-3, name: RTL B, role: build, after: [AG-1], model: sonnet, effort: high}
+    checks:
+      - {id: CHK-1, name: Simulation A, kind: script, run: [sim], feeds: AG-2}
+      - {id: CHK-2, name: Simulation B, kind: script, run: [sim], feeds: AG-3}
+validation_media:
+  - waveform of each testbench (settings.waveforms true writes .wdb files to open in Vivado)
+  - program the board and try it (needs your OK)
+explain_with:
+  - block diagram of modules and the signals between them
+  - state machines and clock domains
+  - timing and resource numbers in context (cycles per sample, % of DSPs)
+user_decisions:
+  - clock frequencies and sample rates
+  - pin assignments and I/O standards (constr/*.xdc)
+  - target board or FPGA part
+  - accepting a warning that may hide a defect
+needs_approval:
+  - programming the board
+  - changes to constr/*.xdc
+weak_at: []
+estimates: {tests: 40000, build: 70000, review: 10000, draft: 30000, explain: 8000, chat: 12000}

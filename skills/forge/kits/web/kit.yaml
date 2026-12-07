@@ -1,0 +1,53 @@
+name: web
+version: "1.0"
+area: web development
+description: Web apps tested with pytest (and Playwright for the browser). Results come from JUnit XML.
+tools:
+  python: [".venv/bin/python", "venv/bin/python", "python3"]
+settings:
+  tests_path: tests          # what pytest runs
+  serve: ""                  # how to start the app for validation, e.g. ".venv/bin/uvicorn src.server.main:app"
+checks:
+  tests:
+    description: pytest with a JUnit report; each test named test_REQ_NNN_x_… counts for that criterion
+    command: ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml={out}/junit.xml", "{settings.tests_path}"]
+    reader: _lib/junit.py
+    reader_settings: {report: junit.xml}
+    ok_exit: [0, 1]
+    timeout: 1200
+pipelines:
+  feature:
+    description: a test writer, then one builder; a script runs the tests
+    agents:
+      - {id: AG-1, name: Tests, role: tests, owns: ["tests/**"], model: sonnet, effort: medium}
+      - {id: AG-2, name: Builder, role: build, after: [AG-1], model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Tests, kind: script, run: [tests], feeds: AG-2}
+  fix:
+    description: one builder fixes and adds a regression test; a script runs the tests
+    agents:
+      - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Tests, kind: script, run: [tests], feeds: AG-1}
+  two_parts:
+    description: a test writer, then two builders in parallel on separate files
+    agents:
+      - {id: AG-1, name: Tests, role: tests, owns: ["tests/**"], model: sonnet, effort: medium}
+      - {id: AG-2, name: Builder A, role: build, after: [AG-1], model: sonnet, effort: medium}
+      - {id: AG-3, name: Builder B, role: build, after: [AG-1], model: sonnet, effort: medium}
+    checks:
+      - {id: CHK-1, name: Tests A, kind: script, run: [tests], feeds: AG-2}
+      - {id: CHK-2, name: Tests B, kind: script, run: [tests], feeds: AG-3}
+validation_media:
+  - Start the app (settings.serve) and use it in the browser
+explain_with:
+  - request flow from the browser to the server and back
+  - which file handles each part of the page
+user_decisions:
+  - what the user sees and does on each page
+  - anything that costs money or calls an outside service
+  - storing personal data
+needs_approval:
+  - deploying anywhere public
+weak_at: []
+estimates: {tests: 40000, build: 60000, review: 8000, draft: 25000, explain: 6000, chat: 12000}
