@@ -968,6 +968,12 @@ def pending_actions():
         elif step == "validate":
             out.append({"kind": "validation", "ref": iid, "text": f"Try {iid} ({it.get('title')}) and accept it or report a problem",
                         "action": "validate"})
+        for x in it.get("test_changes") or []:
+            if x.get("status") == "pending":
+                out.append({"kind": "test_change", "ref": iid, "id": x["id"], "agent": x.get("agent"), "file": x.get("file"),
+                            "test": x.get("test"), "why": x.get("why"), "old": x.get("old"), "new": x.get("new"),
+                            "text": f"{x.get('agent')} asks to change {x.get('test') or x.get('file')}: {x.get('why')}",
+                            "action": "test_change"})
         for q in it.get("questions") or []:
             if not q.get("answer"):
                 out.append({"kind": "question", "ref": iid, "id": q.get("id"), "text": f"{q.get('agent')}: {q.get('text')}",

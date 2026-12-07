@@ -342,3 +342,89 @@ def test_one_build_at_a_time_per_version(env):
     import time
     time.sleep(1)
     assert "still building" in env.forge("run", "exec", "IT-002", ok=False).stderr
+
+
+STALE = '''import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+
+def test_REQ_001_c_joins_with_underscores():
+    from slug import slugify
+    assert slugify("A B") == "a_b"   # what an earlier version did; a later decision changed it to "-"
+'''
+SHOUT = "def shout(t):\n    return t.upper()\n"
+
+
+def build_and_accept_it001(env, extra_rules=()):
+    env.scenario({"rules": list(extra_rules) + [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
+    ]})
+    setup(env)
+    env.forge("run", "exec", "IT-001")
+    env.forge("it", "validate", "IT-001", "--ok")
+
+
+def plan_shout(env, max_loops=None):
+    if max_loops:
+        cfg = y(env, "forge.yaml")
+        cfg["budget"]["max_loops"] = max_loops
+        yaml.safe_dump(cfg, open(env.path(".forge", "forge.yaml"), "w"))
+    env.forge("it", "new", "Shout")
+    d = json.loads(json.dumps(DRAFT2))
+    d["requirements"][0]["acceptance"] = d["requirements"][0]["acceptance"][:1]
+    path = os.path.join(env.home, "draft2.json")
+    json.dump(d, open(path, "w"))
+    env.forge("it", "draft", "IT-002", "--from-file", path)
+    env.forge("it", "approve", "IT-002")
+
+
+def test_a_stale_test_is_changed_only_with_the_users_approval_and_asking_costs_no_loop(env):
+    shout_tests = SHOUT_TESTS.replace("    from slug import slugify  # the earlier iteration's code must be here: this build is stacked on it\n", "") \
+                             .replace("shout(slugify(\"hi there\")) == \"HI-THERE\"", "shout(\"hi\") == \"HI\"")
+    change = {"file": "tests/test_stale.py", "test": "test_REQ_001_c_joins_with_underscores", "why": "DEC-001 joins with -",
+              "old": '== "a_b"', "new": '== "a-b"'}
+    build_and_accept_it001(env, [
+        {"match": "Shout text", "sequence": [
+            {"writes": {"tests/test_shout.py": shout_tests}, "result": report()},
+            {"writes": {"src/shout.py": SHOUT}, "result": {**report(), "test_changes": [change]}},
+            {"result": report()}]}])
+    open(env.path("tests", "test_stale.py"), "w").write(STALE)
+    git(env.root, "add", "-A")
+    git(env.root, "commit", "-qm", "an old test")
+    plan_shout(env, max_loops=1)
+    out = env.forge("run", "exec", "IT-002").stdout
+    assert "waiting" in out
+    ev = events(env, "RUN-0002")
+    base = [e for e in ev if e["kind"] == "baseline"][0]
+    assert any("test_REQ_001_c" in t for t in base["failed"])
+    tests_prompt = open(env.path(".forge", "runs", "RUN-0002", "prompts", "AG-1-loop1.md")).read()
+    assert "test_lowercases_and_joins" in tests_prompt.replace("REQ_001_a_", "") and "already fail" in tests_prompt
+    st = json.loads(env.forge("status", "--json").stdout)
+    tc = [a for a in st["actions"] if a["kind"] == "test_change"][0]
+    assert tc["id"] == "TC-1" and tc["old"] == '== "a_b"'
+    r = env.forge("it", "test-change", "IT-002", "TC-1", "--approve", "--reason", "the later decision wins")
+    assert "approved" in r.stdout
+    dec = [d for d in (yaml.safe_load(open(f)) for f in __import__("glob").glob(env.path(".forge", "decisions", "*.yaml")))
+           if d["title"].startswith("Change the test")][0]
+    assert dec["chosen"] == "change" and dec["decided_by"] == "user" and dec["rationale"] == "the later decision wins"
+    r = env.forge("run", "exec", "--resume", "RUN-0002")
+    assert "pass" in r.stdout, r.stdout + r.stderr  # max_loops 1: the round spent asking did not count
+    loop2 = open(env.path(".forge", "runs", "RUN-0002", "prompts", "AG-2-loop2.md")).read()
+    assert "approved; Forge made the change" in loop2
+    wt = y(env, "runs", "RUN-0002", "run.yaml")["integration"]["worktree"]
+    assert '== "a-b"' in open(os.path.join(wt, "tests", "test_stale.py")).read()
+
+
+def test_a_regression_of_an_earlier_requirement_blocks_the_builder(env):
+    shout_tests = SHOUT_TESTS.replace("    from slug import slugify  # the earlier iteration's code must be here: this build is stacked on it\n", "") \
+                             .replace("shout(slugify(\"hi there\")) == \"HI-THERE\"", "shout(\"hi\") == \"HI\"")
+    build_and_accept_it001(env, [
+        {"match": "a regression", "writes": {"src/slug.py": RIGHT}, "result": report()},
+        {"match": "Shout text", "sequence": [
+            {"writes": {"tests/test_shout.py": shout_tests}, "result": report()},
+            {"writes": {"src/shout.py": SHOUT, "src/slug.py": WRONG}, "result": report()}]}])
+    plan_shout(env)
+    assert "pass" in env.forge("run", "exec", "IT-002").stdout
+    fb = [e for e in events(env, "RUN-0002") if e["kind"] == "agent_feedback"]
+    assert len(fb) == 1 and "test_REQ_001_b" in fb[0]["feedback"] and "regression" in fb[0]["feedback"]

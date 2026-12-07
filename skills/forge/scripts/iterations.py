@@ -376,10 +376,59 @@ def answer(iid, qid, text):
     L.save(it)
     others = [x for x in it.get("questions") or [] if x.get("agent") == q["agent"] and x.get("run") == q.get("run")
               and not x.get("answer")]
+    others += [t for t in it.get("test_changes") or [] if t.get("agent") == q["agent"] and t.get("run") == q.get("run")
+               and t.get("status") == "pending"]
     if not others and q.get("run"):
         L.emit(q["run"], "agent_unblocked", agent=q["agent"], question=qid)
     L.ledger_commit(f"{iid} {qid} answered")
     return q
+
+
+def decide_test_change(iid, tcid, approve, reason=None):
+    """The user's answer to a builder's request to change an existing test. Approved: Forge makes the exact edit in
+    the builder's worktree (no tokens). Either way it is recorded as the user's decision, with why."""
+    it = L.get(iid)
+    x = next((t for t in it.get("test_changes") or [] if t.get("id") == tcid), None)
+    if not x:
+        raise ForgeError(f"{iid} has no test change {tcid}")
+    if x.get("status") != "pending":
+        raise ForgeError(f"{tcid} was already {x['status']}")
+    if not approve and not (reason or "").strip():
+        raise ForgeError("say why the test is right as it is")
+    if approve:
+        wt = os.path.join(L.worktrees_root(), x["run"], x["agent"])
+        fp = os.path.realpath(os.path.join(wt, x["file"]))
+        if not fp.startswith(os.path.realpath(wt) + os.sep) or not os.path.isfile(fp):
+            raise ForgeError(f"{x['file']} is not in {x['agent']}'s worktree")
+        text = open(fp, encoding="utf-8").read()
+        n = text.count(x["old"])
+        if n != 1:
+            raise ForgeError(f"the text to replace appears {n} times in {x['file']}; reject it with a note so "
+                             f"{x['agent']} proposes an exact edit")
+        open(fp, "w", encoding="utf-8").write(text.replace(x["old"], x["new"], 1))
+        L.git("add", "--", x["file"], cwd=wt)
+        L.git_ok("-c", "user.name=Forge", "-c", "user.email=forge@localhost", "commit", "-qm",
+                 "Test updated as approved by the user", cwd=wt)
+    did = L.next_id("dec")
+    L.save({"id": did, "title": f"Change the test {x.get('test') or x['file']}"[:80], "kind": "user", "version": it["version"],
+            "iteration": iid, "context": f"{x['agent']}: {x.get('why')}", "affects": [x["file"]],
+            "options": [{"key": "change", "name": "Change the test", "summary": f"{x['old'].strip()[:200]} → {x['new'].strip()[:200]}",
+                         "pros": [], "cons": []},
+                        {"key": "keep", "name": "Keep the test", "summary": "the code must satisfy it as written", "pros": [], "cons": []}],
+            "status": "decided", "chosen": "change" if approve else "keep", "decided_by": "user",
+            "rationale": (reason or "").strip() or "approved", "date": L.today()})
+    it.setdefault("decisions", []).append(did)
+    x.update({"status": "approved" if approve else "rejected", "reason": (reason or "").strip() or None, "decision": did,
+              "decided": L.now()})
+    L.save(it)
+    blocked = [t for t in it.get("test_changes") or [] if t.get("agent") == x["agent"] and t.get("run") == x["run"]
+               and t.get("status") == "pending"]
+    blocked += [q for q in it.get("questions") or [] if q.get("agent") == x["agent"] and q.get("run") == x["run"]
+                and not q.get("answer")]
+    if not blocked:
+        L.emit(x["run"], "agent_unblocked", agent=x["agent"], change=tcid)
+    L.ledger_commit(f"{iid} {tcid} {'approved' if approve else 'rejected'} by the user ({did})")
+    return x
 
 
 def validate(iid, ok=False, issue=None, note=None, merge=True, manual=None):
@@ -595,6 +644,9 @@ def cmd_it(a):
         else:
             res = review(a.id)
         print(f"{a.id} done; documented blocks: {', '.join(res['blocks'])}")
+    elif a.sub == "test-change":
+        x = decide_test_change(a.id, a.change, a.approve, a.reason)
+        print(f"{a.change} {x['status']} ({x['decision']})")
     elif a.sub == "rebuild":
         rebuild(a.id)
         print(f"{a.id} is back at build: `forge.py run exec {a.id}` builds it on top of the latest work")
@@ -650,6 +702,14 @@ def register(sub):
     s = i.add_parser("review", help="Claude explains the build and updates How it works")
     s.add_argument("id")
     s.add_argument("--from-file")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("test-change", help="approve or reject a builder's request to change an existing test")
+    s.add_argument("id")
+    s.add_argument("change", help="TC-n")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--approve", action="store_true")
+    g.add_argument("--reject", action="store_true")
+    s.add_argument("--reason")
     s.set_defaults(fn=cmd_it)
     s = i.add_parser("rebuild", help="build an iteration again on top of the latest work")
     s.add_argument("id")

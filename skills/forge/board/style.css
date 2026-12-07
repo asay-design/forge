@@ -543,3 +543,8 @@ button.chip.active { background: var(--accent-wash); color: var(--accent); }
 .spend-bar .fill { height: 100%; background: var(--ink-2); border-radius: 6px; }
 .spend-v { text-align: right; min-width: 70px; }
 .spend-parts { grid-column: 1 / -1; }
+
+.tc-diff { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--surface); }
+.tc-diff pre { margin: 4px 0; padding: 4px 8px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; overflow-x: auto; }
+.tc-diff pre.del { background: var(--sunken); text-decoration: line-through; color: var(--ink-2); }
+.tc-diff pre.add { background: var(--accent-wash); }

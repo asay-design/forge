@@ -159,6 +159,19 @@ function actionRow(a) {
         const t = takeDraft(key); if (!t) return toast('Write an answer first', true);
         api('/api/it/answer', { id: a.ref, question: a.id, text: t }, 'Answered; the build resumes'); } }, 'Answer')));
   }
+  if (a.kind === 'test_change') {
+    const key = `tc:${a.ref}:${a.id}`;
+    const f = draftField(key, { placeholder: 'Why (needed to keep the test)' });
+    return h('div', { class: 'action col' },
+      h('div', null, chip('warn', 'test change'), ` ${a.ref} · ${a.agent} asks to change `, h('b', { class: 'mono small' }, a.test || a.file)),
+      h('div', { class: 'small' }, a.why),
+      h('div', { class: 'tc-diff' }, h('div', { class: 'small muted' }, a.file), h('pre', { class: 'del' }, a.old), h('pre', { class: 'add' }, a.new)),
+      h('div', { class: 'row' }, f,
+        h('button', { class: 'btn', onclick: () => { const t = takeDraft(key); if (!t) return toast('Say why the test is right', true);
+          api('/api/it/test_change', { id: a.ref, change: a.id, approve: false, reason: t }, 'Test kept; the build resumes'); } }, 'Keep the test'),
+        h('button', { class: 'btn primary', onclick: () => api('/api/it/test_change', { id: a.ref, change: a.id, approve: true, reason: takeDraft(key) },
+          'Test changed; the build resumes') }, 'Change it')));
+  }
   if (a.kind === 'warning' || a.kind === 'decision') {
     return row(`${a.ref} · ${a.text}`, h('button', { class: 'btn sm', onclick: () => { UI.decSel = a.ref; location.hash = 'decisions'; } }, 'Decide'));
   }

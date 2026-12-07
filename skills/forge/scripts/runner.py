@@ -110,6 +110,29 @@ def claude_once(prompt, model, effort, schema=None, system=None, tools="Read,Gre
     return data, L.usage_of(res.get("usage")), res.get("session_id")
 
 
+def existing_tests(path, kit, limit=7000):
+    """What tests exist already, so the test writer doesn't spend turns exploring: names, fixtures, conftest."""
+    tdir = str((kit.get("settings") or {}).get("tests_path") or "tests")
+    files = [f for f in (L.git("ls-files", "--", tdir, cwd=path) or "").splitlines() if f]
+    if not files:
+        return "(none yet)"
+    out = []
+    for f in files:
+        fp = os.path.join(path, f)
+        if not os.path.isfile(fp):
+            continue
+        text = open(fp, encoding="utf-8", errors="replace").read()
+        if os.path.basename(f).startswith("conftest") and len(text) < 4000:
+            out.append(f"{f}:\n```\n{text.strip()}\n```")
+            continue
+        names = re.findall(r"^\s*(?:async\s+)?(?:def|function)\s+(test_\w+|\w+Test\w*)", text, re.M)
+        fixtures = re.findall(r"@pytest\.fixture[^\n]*\n\s*def\s+(\w+)", text)
+        out.append(f"- {f} ({text.count(chr(10))} lines)" + (f"; fixtures: {', '.join(fixtures)}" if fixtures else "")
+                   + (f"; tests: {', '.join(names)}" if names else ""))
+    s = "\n".join(out)
+    return s[:limit] + ("\n…" if len(s) > limit else "")
+
+
 def describe_tool(name, inp):
     path = inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
     if name == "Read":
@@ -152,7 +175,7 @@ class Run:
 
     # -- state from events (so a resumed runner knows where it was)
     def agent_state(self):
-        st = {a: {"state": "pending", "loops": 0, "session": None, "feedback": None} for a in self.agents}
+        st = {a: {"state": "pending", "loops": 0, "session": None, "feedback": None, "failures": 0} for a in self.agents}
         for e in self.events():
             a = e.get("agent")
             if a not in st:
@@ -167,6 +190,7 @@ class Run:
             elif k == "agent_feedback":
                 st[a]["feedback"] = e.get("feedback")
                 st[a]["state"] = "pending"
+                st[a]["failures"] += 1  # only loops judged failing count against max_loops, not questions
             elif k == "agent_done":
                 st[a]["state"] = "done"
             elif k == "agent_failed":
@@ -175,7 +199,7 @@ class Run:
             elif k == "agent_retry":
                 st[a]["state"] = "pending"
                 st[a]["feedback"] = e.get("feedback")
-            elif k == "agent_question":
+            elif k in ("agent_question", "test_change_requested"):
                 st[a]["state"] = "blocked"
             elif k == "agent_unblocked":
                 st[a]["state"] = "pending"
@@ -286,6 +310,8 @@ class Run:
             "feedback": feedback or "",
             "answers": answers or "",
             "test_rules": "\n".join(f"- {x}" for x in self.kit.get("test_rules") or []),
+            "baseline": self.baseline_note(a.get("role") == "tests"),
+            "existing_tests": existing_tests(self.worktree(aid), self.kit) if a.get("role") == "tests" else "",
         }
         tpl = "tests-prompt.md" if a.get("role") == "tests" else "agent-prompt.md"
         if loop > 1 and feedback:
@@ -361,10 +387,11 @@ class Run:
                 self.emit("agent_done", agent=aid, loop=loop - 1, note="passed when re-checked on resume")
                 return "done"
             feedback = again or feedback
-        if loop > max_loops:
-            self.emit("agent_failed", agent=aid, reason=f"used its {max_loops} loop(s)")
+        failures = st["failures"]
+        if failures >= max_loops:
+            self.emit("agent_failed", agent=aid, reason=f"still failing after {max_loops} loop(s)")
             return "failed"
-        while loop <= max_loops:
+        while True:
             ok, why = self.budget_ok(a.get("role", "build"))
             if not ok:
                 self.emit("budget_hit", agent=aid, message=why)
@@ -394,9 +421,14 @@ class Run:
                 self.emit("agent_failed", agent=aid, reason=killed)
                 return "failed"
             bad = self.enforce_owns(aid, path, start)
+            changes = [x for x in report.get("test_changes") or [] if isinstance(x, dict) and x.get("file")
+                       and isinstance(x.get("old"), str) and isinstance(x.get("new"), str) and x["old"] != x["new"]]
             qs = [q for q in report.get("questions") or [] if str(q).strip()]
+            if changes:
+                self.request_test_changes(aid, changes)
             if qs:
                 self.ask_user(aid, qs)
+            if changes or qs:
                 return "blocked"
             verdict, feedback = self.judge(aid, path, loop)
             if bad:
@@ -406,12 +438,12 @@ class Run:
             if verdict is True:
                 self.emit("agent_done", agent=aid, loop=loop)
                 return "done"
-            if loop >= max_loops:
-                self.emit("agent_failed", agent=aid, reason=f"still failing after {loop} loop(s)")
+            failures += 1
+            if failures >= max_loops:
+                self.emit("agent_failed", agent=aid, reason=f"still failing after {failures} loop(s)")
                 return "failed"
             self.emit("agent_feedback", agent=aid, loop=loop, feedback=feedback)
             loop += 1
-        return "failed"
 
     def save_report(self, aid, loop, report):
         os.makedirs(os.path.join(self.dir, "results"), exist_ok=True)
@@ -435,12 +467,71 @@ class Run:
                 self.emit("agent_question", agent=aid, question=qid)
             L.save(it)
 
+    def request_test_changes(self, aid, changes):
+        """A builder found an existing test that contradicts what was approved: the user decides, Forge edits."""
+        with LOCK:
+            it = L.get(self.it["id"])
+            tcs = it.setdefault("test_changes", [])
+            for x in changes:
+                tid = f"TC-{len(tcs) + 1}"
+                tcs.append({"id": tid, "agent": aid, "run": self.id, "file": str(x["file"]), "test": str(x.get("test") or ""),
+                            "why": str(x.get("why") or "")[:800], "old": x["old"], "new": x["new"], "status": "pending"})
+                self.emit("test_change_requested", agent=aid, change=tid, file=x["file"], test=x.get("test"))
+            L.save(it)
+
     def answers_for(self, aid):
         it = L.get(self.it["id"])
         done = [q for q in it.get("questions") or [] if q.get("agent") == aid and q.get("answer")]
-        if not done:
+        tcs = [x for x in it.get("test_changes") or [] if x.get("agent") == aid and x.get("run") == self.id
+               and x.get("status") in ("approved", "rejected")]
+        out = ""
+        if done:
+            out += "\n## Answers from the user\n\n" + "\n".join(f"- **{q['text']}** → {q['answer']}" for q in done) + "\n"
+        if tcs:
+            out += "\n## The test changes you asked for\n\n" + "\n".join(
+                f"- {x['file']} {x.get('test') or ''}: " + ("approved; Forge made the change in your worktree."
+                if x["status"] == "approved" else f"kept as it is ({x.get('reason') or 'the user says the test is right'}); "
+                "make the code satisfy it.") for x in tcs) + "\n"
+        return out
+
+    # -- baseline: the existing tests on the starting point, before any agent works (0 tokens)
+    def baseline(self):
+        ev = [e for e in self.events() if e["kind"] == "baseline"]
+        if ev:
+            return ev[-1]
+        names = sorted({n for c in self.checks for n in c.get("run") or []})
+        if not names:
+            return None
+        path = os.path.join(self.wt_root, "baseline")
+        with LOCK:
+            if not os.path.isdir(path):
+                os.makedirs(self.wt_root, exist_ok=True)
+                run_git("worktree", "add", "-q", "--detach", path, self.base)
+        self.emit("check_started", check="baseline", agent=None)
+        res = self.kits.run_checks(names, path, os.path.join(self.dir, "results", "baseline"), self.kit)
+        tests = {t["id"]: t["status"] for t in res.get("tests") or []}
+        failed = sorted(t for t, st in tests.items() if st in ("failed", "error"))
+        L.dump_yaml(os.path.join(self.dir, "results", "baseline.yaml"), {"tests": tests, "errors": res.get("errors") or []})
+        L.git("worktree", "remove", "--force", path)
+        return self.emit("baseline", failed=failed[:60], passed=sum(1 for v in tests.values() if v == "passed"),
+                         total=len(tests))
+
+    def baseline_status(self):
+        f = os.path.join(self.dir, "results", "baseline.yaml")
+        return (L.load_yaml(f).get("tests") or {}) if os.path.exists(f) else {}
+
+    def baseline_note(self, for_tests):
+        failed = [t for t, st in self.baseline_status().items() if st in ("failed", "error")]
+        if not failed:
             return ""
-        return "\n## Answers from the user\n\n" + "\n".join(f"- **{q['text']}** → {q['answer']}" for q in done) + "\n"
+        head = "\n## Existing tests that already fail\n\nBefore this iteration changed anything, these fail:\n\n"
+        lst = "\n".join(f"- `{t}`" for t in failed[:30]) + "\n\n"
+        if for_tests:
+            return head + lst + ("If one checks behaviour that a later requirement or decision changed, update it to the "
+                                 "current behaviour and list it in `updated_tests` with why. If you think the product is "
+                                 "wrong instead, say so in `questions`.\n")
+        return head + lst + ("They don't count against you. If one contradicts what you were asked to build, propose the "
+                             "exact edit in `test_changes`.\n")
 
     # -- checks
     def judge(self, aid, path, loop):
@@ -458,8 +549,13 @@ class Run:
                 res = self.kits.run_checks(c.get("run") or [], path, out, self.kit)
             crit = {k: v for k, v in (res.get("criteria") or {}).items() if k in (c.get("criteria") or [])}
             missing = [x for x in c.get("criteria") or [] if x not in crit and self.is_test_criterion(x)]
+            base = self.baseline_status()
+            mine = c.get("criteria") or []
+            # blocking: this check's criteria, and regressions (passed before this iteration); a test that already
+            # failed on the starting point and is not about this iteration is reported to the user, not blocking
             bad_tests = [t for t in res.get("tests") or [] if t["status"] in ("failed", "error")
-                         and (not t.get("criterion") or t.get("criterion") in (c.get("criteria") or []))]
+                         and (t.get("criterion") in mine or base.get(t["id"]) == "passed"
+                              or (not t.get("criterion") and base.get(t["id"]) not in ("failed", "error")))]
             new_w = self.kits.new_warnings(res.get("warnings"))
             ok = not bad_tests and not res.get("errors") and not missing
             self.emit("check_result", check=c["id"], agent=aid, loop=loop, ok=ok, criteria=crit,
@@ -472,6 +568,8 @@ class Run:
                 failing.append(c["id"])
                 for t in bad_tests[:15]:
                     lines.append(f"- `{t['id']}`" + (f" ({t['criterion']})" if t.get("criterion") else "")
+                                 + (" — passed before this iteration: a regression" if base.get(t["id"]) == "passed"
+                                    and t.get("criterion") not in mine else "")
                                  + f": {t.get('message', '')[:400]}")
                 for m in missing:
                     lines.append(f"- {m}: no test ran for this criterion (name a test `test_{m.replace('-', '_').replace('.', '_')}_…`)")
@@ -592,6 +690,10 @@ class Run:
         L.dump_yaml(os.path.join(self.dir, "run.yaml"), meta)
         self.emit("runner_resumed" if any(e["kind"] == "agent_started" for e in self.events()) else "runner_started",
                   pid=os.getpid())
+        try:
+            self.baseline()
+        except ForgeError as e:  # no tests yet, or the kit cannot run on the base: nothing to compare with
+            self.emit("baseline", failed=[], passed=0, total=0, error=str(e)[:300])
         for aid, s in self.agent_state().items():
             if s["state"] == "failed":  # resuming is the user's "try again": the agent continues in its own session
                 self.emit("agent_retry", agent=aid, feedback=f"Forge stopped you earlier ({s.get('failure')}). "
@@ -655,7 +757,9 @@ class Run:
                     L.save(req)
             return self.close(meta, "fail", f"{', '.join(failed)} did not pass")
         if waiting:
-            self.emit("waiting_on_user", reason="question", message=f"{', '.join(waiting)} asked you something")
+            asks = {e.get("agent") for e in self.events() if e["kind"] == "test_change_requested"}
+            self.emit("waiting_on_user", reason="question", message=f"{', '.join(waiting)} " + (
+                "asks to change a test" if set(waiting) & asks else "asked you something"))
             return self.close(meta, "waiting", None)
         if self.stop_launching:
             ev = [e for e in self.events() if e["kind"] == "budget_hit"]

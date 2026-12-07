@@ -345,6 +345,16 @@ def stop_all_tries():
         stop_try(iid)
 
 
+def it_test_change(b):
+    need(b, "id", "change")
+    IT.decide_test_change(b["id"], b["change"], bool(b.get("approve")), b.get("reason"))
+    run = runner.latest_run(b["id"])
+    if run and L.run_state(run) == "waiting" and not [a for a in L.pending_actions()
+                                                      if a.get("ref") == b["id"] and a["kind"] in ("question", "test_change")]:
+        runner.spawn(["run", "exec", "--resume", run])
+    return {}
+
+
 def it_validate(b):
     need(b, "id")
     if b.get("ok"):
@@ -620,7 +630,7 @@ def profile_detail(b):
 POSTS = {
     "/api/it/new": it_new, "/api/it/draft": it_draft, "/api/it/approve": it_approve, "/api/it/answer": it_answer,
     "/api/it/validate": it_validate, "/api/it/review": it_review, "/api/it/drop": it_drop,
-    "/api/run/start": run_start, "/api/run/resume": run_resume, "/api/it/rebuild": it_rebuild,
+    "/api/run/start": run_start, "/api/run/resume": run_resume, "/api/it/rebuild": it_rebuild, "/api/it/test_change": it_test_change,
     "/api/try/start": try_start, "/api/try/stop": try_stop, "/api/withdraw": withdraw, "/api/issue/close": issue_close, "/api/usage/import": usage_import,
     "/api/chat/apply": chat_apply, "/api/chat/discard": chat_discard,
     "/api/knowledge/edit": knowledge_edit, "/api/knowledge/delete": knowledge_delete,
