@@ -158,6 +158,12 @@ def cmd_version(a):
 
 
 # ---------------------------------------------------------------- decisions
+def cmd_withdraw(a):
+    L.need_ledger()
+    L.withdraw_decision(a.id, a.reason)
+    print(f"{a.id} withdrawn (kept in the record with your reason)")
+
+
 def cmd_decide(a):
     """The user's choice on a decision (user, warning, or reopening an implementation one)."""
     L.need_ledger()
@@ -248,12 +254,17 @@ def build_parser():
     s.add_argument("--expires", help="for an accepted warning: the version label at which it must be looked at again")
     s.set_defaults(fn=cmd_decide)
 
+    s = sub.add_parser("withdraw", help="a decision that no longer applies (kept with the reason, no longer pending)")
+    s.add_argument("id")
+    s.add_argument("--reason", required=True)
+    s.set_defaults(fn=cmd_withdraw)
+
     s = sub.add_parser("reopen", help="reopen a decided decision (it becomes the user's)")
     s.add_argument("id")
     s.add_argument("--reason")
     s.set_defaults(fn=cmd_reopen)
 
-    for mod in ("kits", "iterations", "runner", "chat"):
+    for mod in ("kits", "iterations", "runner", "chat", "usage"):
         if os.path.exists(os.path.join(HERE, mod + ".py")):
             m = __import__(mod)
             if hasattr(m, "register"):

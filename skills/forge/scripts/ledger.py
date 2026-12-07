@@ -32,7 +32,7 @@ V_STATUS = ("planning", "active", "closed", "abandoned")
 STEPS = ("spec", "design", "build", "validate", "review", "done", "dropped")
 R_STATUS = ("draft", "approved", "building", "passing", "failing", "dropped")
 D_KINDS = ("user", "implementation", "warning")
-D_STATUS = ("open", "decided", "superseded")
+D_STATUS = ("open", "decided", "superseded", "withdrawn")
 ISS_STATUS = ("open", "planned", "fixed", "wontfix")
 PRIORITY = ("must", "should", "could")
 CHECKS = ("test", "manual", "review")
@@ -797,6 +797,20 @@ def runs_meta():
     for ry in sorted(glob.glob(p("runs", "RUN-*", "run.yaml")), reverse=True):
         out.append(load_yaml(ry))
     return out
+
+
+def withdraw_decision(did, reason, by="user"):
+    """A decision that no longer applies: kept in the record with why, never deleted, and no longer pending."""
+    d = get(did)
+    if d.get("status") in ("withdrawn", "superseded"):
+        raise ForgeError(f"{did} is already {d['status']}")
+    if not (reason or "").strip():
+        raise ForgeError("say why it no longer applies")
+    d.setdefault("history", []).append({k: d.get(k) for k in ("status", "chosen", "rationale", "decided_by", "date")})
+    d.update({"status": "withdrawn", "withdrawn": {"reason": reason.strip(), "by": by, "date": today()}})
+    save(d)
+    ledger_commit(f"{did} withdrawn: {reason.strip()[:80]}")
+    return d
 
 
 def pending_builds(version=None):

@@ -51,6 +51,7 @@ Return JSON with:
   - edit_requirement {{id, title, description, acceptance: [{{text, check: test|manual|review}}]}}: only
     while its iteration is at spec or design; give the whole new criteria list.
   - reopen_decision {{id, reason}}: puts a decision back to open so the user can choose again.
+  - withdraw_decision {{id, reason}}: a decision that no longer applies (kept in the record, no longer pending).
   - set_budget {{per_iteration, per_version}}: cost-weighted tokens.
   - resume_run {{run}}: continue a build that stopped or failed.
   - drop_iteration {{id, reason}}.
@@ -64,7 +65,7 @@ SCHEMA = {"type": "object", "required": ["answer", "summary"], "properties": {
     "knowledge": {"type": "array", "items": {"type": "object", "required": ["title", "body"], "properties": {
         "id": {"type": "string"}, "title": {"type": "string"}, "topic": {"type": "string"}, "body": {"type": "string"}}}},
     "actions": {"type": "array", "items": {"type": "object", "required": ["type", "params"], "properties": {
-        "type": {"enum": ["new_version", "new_iteration", "edit_requirement", "reopen_decision", "set_budget",
+        "type": {"enum": ["new_version", "new_iteration", "edit_requirement", "reopen_decision", "withdraw_decision", "set_budget",
                           "resume_run", "drop_iteration"]},
         "params": {"type": "object"}, "why": {"type": "string"}}}}}}
 
@@ -402,7 +403,8 @@ def delete_knowledge(kid):
 
 
 # ---------------------------------------------------------------- actions the chat proposes
-ACTIONS = ("new_version", "new_iteration", "edit_requirement", "reopen_decision", "set_budget", "resume_run", "drop_iteration")
+ACTIONS = ("new_version", "new_iteration", "edit_requirement", "reopen_decision", "withdraw_decision", "set_budget", "resume_run",
+           "drop_iteration")
 
 
 def describe_action(a):
@@ -411,6 +413,7 @@ def describe_action(a):
             "new_iteration": lambda: f"New iteration: {p.get('title')}",
             "edit_requirement": lambda: f"Edit {p.get('id')}",
             "reopen_decision": lambda: f"Reopen {p.get('id')}",
+            "withdraw_decision": lambda: f"Withdraw {p.get('id')}",
             "set_budget": lambda: "Budget: " + ", ".join(f"{k} {v}" for k, v in p.items()),
             "resume_run": lambda: f"Continue {p.get('run')}",
             "drop_iteration": lambda: f"Drop {p.get('id')}"}.get(a.get("type"), lambda: a.get("type"))()

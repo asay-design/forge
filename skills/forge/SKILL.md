@@ -50,6 +50,7 @@ Read `references/iteration.md` before helping with any step. Kits are in `refere
 | `run exec IT [--detach]` · `run exec --resume IT/RUN` · `run show` | The deterministic runner |
 | `chat ask "…" --ref X` · `chat close C` · `chat context X` · `chat status` | Consultations (one headless call per question; only a summary is kept) |
 | `chat apply C TURN N` · `chat knowledge [--version V-NN]` | Apply a change the chat proposed · list what the chat has taught |
+| `withdraw DEC-… --reason` · `usage [--import]` | A decision that no longer applies · tokens by phase, incl. Claude Code sessions in the project folder |
 | `version list/new/close/current` | Versions; closing tags the ledger `v<label>` |
 | `board [--port N]` | The board |
 

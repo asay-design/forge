@@ -21,6 +21,7 @@ function viewStatus() {
         h('div', { class: 's' }, 'budgets count cost-weighted tokens: cache reads at 0.1×, output at 5×')),
       h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Iterations'), h('div', { class: 'v' }, s.iterations),
         h('div', { class: 's' }, Object.entries(s.steps).map(([k, n]) => `${n} ${STEP_LABEL[k] || k}`).join(' · ') || '–'))),
+    spendCard(d.config.current_version),
     recentNotes());
 }
 
@@ -251,13 +252,14 @@ function iterationDetail(it) {
       (it.deviations || []).length ? h('div', null, h('div', { class: 'subhead' }, 'Where it departs from the design'), h('ul', null, it.deviations.map((x) => h('li', null, x)))) : null) : null,
     (it.questions || []).length ? h('div', { class: 'card' }, h('h2', null, 'Questions from the agents'),
       it.questions.map((q) => h('div', { class: 'note2' }, h('b', null, `${q.id} · ${q.agent}: `), q.text, h('div', { class: q.answer ? 'resolved' : 'muted' }, q.answer ? '→ ' + q.answer : 'waiting for your answer (Status)')))) : null,
+    spendCard(it.version, it.id),
     !['done', 'dropped'].includes(it.step) && !it.legacy ? h('div', { class: 'row' }, h('div', { class: 'grow' }),
       h('button', { class: 'btn sm ghost danger', onclick: () => dropDialog(it) }, 'Drop this iteration')) : null);
 }
 
 function dropDialog(it) {
   const why = h('input', { class: 'input', placeholder: 'Why' });
-  modal(`Drop ${it.id}?`, [h('p', null, 'Its requirements are marked dropped; nothing is deleted.'), why],
+  modal(`Drop ${it.id}?`, [h('p', null, 'Its requirements are marked dropped and its open decisions withdrawn; nothing is deleted.'), why],
     (close) => [h('button', { class: 'btn danger', onclick: async () => { if (!why.value.trim()) return toast('Say why', true);
       if (await api('/api/it/drop', { id: it.id, reason: why.value }, 'Dropped')) close(); } }, 'Drop')]);
 }
@@ -427,7 +429,7 @@ function viewDecisions() {
         itsOf(UI.version).map((x) => h('option', { value: x.id, selected: f.iteration === x.id }, `${x.id} ${x.title}`)))),
     h('div', { class: 'toolbar wrap' },
       h('div', { class: 'seg big' }, [['open', `Pending${pending ? ' · ' + pending : ''}`], ['decided', `Decided · ${count('decided')}`],
-        ['superseded', 'Replaced'], ['all', `All · ${count('all')}`]].map(([v, l]) =>
+        ['superseded', 'Replaced'], ['withdrawn', 'Withdrawn'], ['all', `All · ${count('all')}`]].map(([v, l]) =>
         h('button', { class: (status === v ? 'on' : '') + (v === 'open' && pending ? ' pend' : ''), onclick: () => { f.status = v; render(); } }, l))),
       h('div', { class: 'grow' }),
       seg('kind', f.kind, [['all', 'Any type'], ['user', 'Yours'], ['implementation', 'Implementation'], ['warning', 'Warnings']])),
@@ -445,7 +447,7 @@ function decisionTable(decs, compact) {
       const opt = (x.options || []).find((o) => o.key === x.chosen);
       return h('tr', { class: 'click' + (UI.decSel === x.id ? ' sel' : ''), onclick: () => { UI.decSel = x.id; if (compact) location.hash = 'decisions'; render(); } },
         h('td', { class: 'mono nowrap' }, x.id), h('td', null, x.title),
-        h('td', null, x.status === 'open' ? chip('warn', 'decide') : x.status === 'superseded' ? chip('idle', 'replaced' + (x.superseded_by ? ' by ' + x.superseded_by : '')) : (opt?.name || x.chosen)),
+        h('td', null, x.status === 'open' ? chip('warn', 'decide') : x.status === 'superseded' ? chip('idle', 'replaced' + (x.superseded_by ? ' by ' + x.superseded_by : x.replaced_by_redraft_of ? ' in a redraft' : '')) : x.status === 'withdrawn' ? chip('idle', 'withdrawn') : (opt?.name || x.chosen)),
         h('td', null, chip(x.kind === 'user' ? 'active' : x.kind === 'warning' ? 'warn' : 'idle', (x.decided_by === 'claude' ? 'Claude · ' : '') + KIND_LABEL[x.kind])));
     })));
 }
@@ -472,8 +474,14 @@ function decisionDetail(x) {
     opts,
     x.status === 'decided' ? h('div', { class: 'resolved-box' }, h('b', null, (x.decided_by === 'claude' ? 'Claude chose ' : 'You chose ') + x.chosen + ': '), x.rationale,
       x.expires ? h('div', { class: 'small' }, 'To look at again at version ' + x.expires) : null) : null,
+    x.status === 'withdrawn' ? h('div', { class: 'resolved-box' }, h('b', null, 'Withdrawn: '), x.withdrawn?.reason || '',
+      h('div', { class: 'small muted' }, `${x.withdrawn?.by === 'forge' ? 'by Forge' : 'by you'} on ${x.withdrawn?.date || ''}`)) : null,
     x.status === 'open' ? h('div', { class: 'col' }, why, exp,
-      h('div', { class: 'row' }, h('div', { class: 'grow muted small' }, 'Pick an option above, then say why.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn sm ghost', title: 'Keep it in the record as no longer applying', onclick: () => {
+        const r = h('input', { class: 'input', placeholder: 'Why it no longer applies' });
+        modal(`Withdraw ${x.id}?`, [h('p', null, 'It stays in the record, with your reason, but stops waiting for you. Nothing is deleted.'), r],
+          (close) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/withdraw', { id: x.id, reason: r.value }, 'Withdrawn')) close(); } }, 'Withdraw')]);
+      } }, 'No longer applies'), h('div', { class: 'grow muted small' }, 'Pick an option above, then say why.'),
         h('button', { class: 'btn primary', onclick: () => {
           const w = (UI.drafts[key] || '').trim(); if (!pick) return toast('Pick an option first', true); if (!w) return toast('Say why', true);
           api('/api/decide', { id: x.id, choice: pick, why: w, expires: exp?.value || undefined }, 'Decided').then((r) => { if (r) delete UI.drafts[key]; }); } }, 'Decide'))) : null,
@@ -591,4 +599,28 @@ function legacyRuns() {
     h('p', { class: 'muted small' }, 'Versions built before the move to iterations. Their runs, requirements and decisions are kept as they were.'),
     h('table', { class: 't' }, h('tbody', null, legacy.map((x) => h('tr', null, h('td', { class: 'mono' }, x.id), h('td', null, x.title),
       h('td', { class: 'small' }, (x.runs || []).join(', ')), h('td', null, stepChip(x)))))));
+}
+
+// Where the tokens went, by phase. Planning includes Claude Code sessions opened in the project folder.
+const PHASE_LABEL = { planning: 'Planning', building: 'Building', explaining: 'Explaining', questions: 'Questions' };
+const PHASE_HINT = { planning: 'drafts, redrafts, chat that changed the plan, Claude Code sessions in the project folder',
+  building: 'the agents of each build', explaining: 'technical reviews after you accept', questions: 'chat consultations' };
+function spendCard(vid, iid) {
+  const sp = D().spend?.[vid];
+  if (!sp) return null;
+  const ph = iid ? sp.iterations[iid] : sp.phases;
+  if (!ph) return null;
+  const max = Math.max(1, ...Object.values(ph).map((x) => x.weighted));
+  const rows = Object.keys(PHASE_LABEL).map((k) => h('div', { class: 'spend-row' },
+    h('div', { class: 'spend-k' }, h('b', null, PHASE_LABEL[k]), h('div', { class: 'small muted' }, PHASE_HINT[k])),
+    h('div', { class: 'spend-bar' }, h('div', { class: 'fill ph-' + k, style: { width: (100 * ph[k].weighted / max) + '%' } })),
+    h('div', { class: 'spend-v' }, h('b', null, tok(ph[k].weighted)), h('div', { class: 'small muted' }, `${tok(ph[k].total)} all`)),
+    deep('intermediate') ? h('div', { class: 'small muted spend-parts' }, Object.entries(ph[k].parts).map(([p, x]) => `${p} ${tok(x.weighted)}`).join(' · ')) : null));
+  return h('div', { class: 'card' },
+    h('div', { class: 'row' }, h('h2', { class: 'grow' }, iid ? `Tokens of ${iid} by phase` : `Where the tokens went · version ${versionOf(vid).label || ''}`),
+      iid ? null : h('button', { class: 'btn sm ghost', title: 'Read the Claude Code sessions of this folder now', onclick: () => api('/api/usage/import', {}, (r) => r.changed ? 'Sessions read' : 'No new session activity') }, 'Refresh sessions')),
+    h('div', { class: 'small muted' }, 'Cost-weighted tokens (cache reads 0.1×, output 5×), with all tokens below each.'),
+    rows,
+    iid ? null : h('div', { class: 'small muted' }, sp.sessions ? `${sp.sessions} Claude Code transcript(s) counted.` : 'No Claude Code session in the project folder yet.',
+      ' Sessions are read from Claude Code\'s transcripts of this folder; open Claude Code in the project folder so its planning is counted.'));
 }

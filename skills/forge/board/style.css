@@ -535,3 +535,11 @@ button.chip.active { background: var(--accent-wash); color: var(--accent); }
 .check-row input { margin-top: 3px; }
 .warn-box { border: 1px solid var(--warn); background: var(--warn-wash); border-radius: 10px; padding: 8px 12px; }
 .warn-box ul { margin: 4px 0 0 18px; padding: 0; }
+
+/* tokens by phase */
+.spend-row { display: grid; grid-template-columns: minmax(160px, 1.3fr) 2fr auto; gap: 4px 14px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.spend-row:first-of-type { border-top: 0; }
+.spend-bar { height: 10px; background: var(--sunken); border-radius: 6px; overflow: hidden; }
+.spend-bar .fill { height: 100%; background: var(--ink-2); border-radius: 6px; }
+.spend-v { text-align: right; min-width: 70px; }
+.spend-parts { grid-column: 1 / -1; }

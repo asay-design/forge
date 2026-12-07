@@ -77,7 +77,7 @@ function chatMessages() {
 }
 
 const ACTION_LABEL = { new_version: 'New version', new_iteration: 'New iteration', edit_requirement: 'Edit requirement',
-  reopen_decision: 'Reopen decision', set_budget: 'Budget', resume_run: 'Continue the build', drop_iteration: 'Drop iteration' };
+  reopen_decision: 'Reopen decision', withdraw_decision: 'Withdraw decision', set_budget: 'Budget', resume_run: 'Continue the build', drop_iteration: 'Drop iteration' };
 
 function actionText(a) {
   const p = a.params || {};
@@ -87,7 +87,7 @@ function actionText(a) {
       h('div', { class: 'small' }, p.description)];
     case 'edit_requirement': return [h('b', null, p.id), p.title ? ` · ${p.title}` : '', p.description ? h('div', { class: 'small' }, p.description) : null,
       (p.acceptance || []).length ? h('ul', { class: 'small' }, p.acceptance.map((c) => h('li', null, `${c.text} (${c.check || 'test'})`))) : null];
-    case 'reopen_decision': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];
+    case 'reopen_decision': case 'withdraw_decision': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];
     case 'set_budget': return h('b', null, Object.entries(p).map(([k, v]) => `${k.replace('_', ' ')} ${tok(+v)}`).join(' · '));
     case 'resume_run': return h('b', null, p.run);
     case 'drop_iteration': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];

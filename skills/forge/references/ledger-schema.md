@@ -170,3 +170,22 @@ A chat answer may carry proposed `actions` (`new_version`, `new_iteration`, `edi
 `reopen_decision`, `set_budget`, `resume_run`, `drop_iteration`). They are stored in the open consultation
 with `status: proposed` and change nothing until the user applies one, which runs the same handler as the
 board's button. Deciding the user's decisions, approving, building and accepting are never actions.
+
+
+## Decision status `withdrawn`
+
+A decision that no longer applies (`forge.py withdraw DEC-… --reason`, the board's "No longer applies", or the
+chat's proposed `withdraw_decision`). Nothing is deleted: `withdrawn{reason, by, date}` and the earlier state in
+`history`. Dropping an iteration withdraws its open decisions (`by: forge`). A redraft never deletes or reuses
+IDs: earlier draft requirements move to `trash/requirements/`, Claude's earlier decisions become `superseded`
+with `replaced_by_redraft_of`, and the user's own decisions stay with the iteration and are given to the redraft.
+
+## usage/sessions.yaml
+
+Tokens of Claude Code sessions opened in the project folder, read from Claude Code's transcripts
+(`~/.claude/projects/<folder>/*.jsonl`; `FORGE_CLAUDE_PROJECTS` overrides the base) by `forge.py usage --import`
+and by the board every minute. One record per transcript file: `session`, `entrypoint`, `first`, `last`,
+`messages`, `buckets` (`V-NN/IT-NNN` or `V-NN/-` → usage, by the time of each message: the version current then
+and the iteration being planned then, from its creation to its design approval). Forge's own headless calls
+(`entrypoint: sdk-cli`) are skipped. `forge.py usage` shows a version's tokens by phase: planning (drafts, chat
+that applied changes, these sessions), building (agents), explaining (reviews), questions (other chat).

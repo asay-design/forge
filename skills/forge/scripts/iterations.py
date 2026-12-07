@@ -125,6 +125,8 @@ def draft_context(it, kit):
     tpls = "\n".join(f"- `{n}`: {t.get('description', '')} (agents: "
                      + ", ".join(f"{a['id']} {a.get('name')} [{a.get('role', 'build')}]" for a in t.get("agents") or []) + ")"
                      for n, t in (kit.get("pipelines") or {}).items())
+    kept = [L.get(x, {}) for x in it.get("decisions") or []]
+    kept = [x for x in kept if x.get("decided_by") == "user" and x.get("status") == "decided"]
     issues = []
     for x in it.get("fixes") or []:
         iss = L.get(x, {})
@@ -143,6 +145,10 @@ def draft_context(it, kit):
         "user_decisions": "\n".join(f"- {x}" for x in kit.get("user_decisions") or []) or "- (none listed)",
         "weak_at": "\n".join(f"- {x}" for x in kit.get("weak_at") or []) or "- (nothing listed)",
         "issues": "\n".join(issues) or "(none)",
+        "kept": ("The user already decided these for this iteration; build on them and do not ask them again:\n"
+                 + "\n".join(f"- {x['id']} {x.get('title')}: "
+                              f"{next((o.get('name') for o in x.get('options') or [] if o.get('key') == x.get('chosen')), x.get('chosen'))}"
+                              f" (their reason: {x.get('rationale')})" for x in kept) + "\n\n") if kept else "",
         "recommend": "You may say which option you would pick." if (cfg.get("peer") or {}).get("recommend")
         else "For user decisions, do not say which option you prefer.",
     }
@@ -237,14 +243,24 @@ def apply_draft(iid, data, usage, kit):
         problems.append(f"pipeline template '{tpl_name}' is not one of the kit's ({', '.join(kit.get('pipelines') or {})})")
     if problems:
         raise ForgeError("the draft was not usable: " + "; ".join(problems))
-    # replace an earlier draft of this iteration
+    # replace an earlier draft of this iteration. IDs are never reused (notes, knowledge and the user refer to
+    # them): earlier draft requirements go to the trash, Claude's earlier decisions are marked replaced, and the
+    # user's own decisions stay with the iteration (the redraft was told to respect them).
     for old in it.get("requirements") or []:
         if os.path.exists(L.path_of(old)):
-            os.remove(L.path_of(old))
+            os.makedirs(L.p("trash", "requirements"), exist_ok=True)
+            os.replace(L.path_of(old), L.p("trash", "requirements", os.path.basename(L.path_of(old))))
+    kept_decs = []
     for old in it.get("decisions") or []:
         d = L.get(old, {})
-        if d.get("kind") != "warning" and os.path.exists(L.path_of(old)):
-            os.remove(L.path_of(old))
+        if not d:
+            continue
+        if d.get("kind") == "warning" or d.get("decided_by") == "user" or d.get("status") == "withdrawn":
+            kept_decs.append(old)
+        elif d.get("status") != "superseded":
+            d.setdefault("history", []).append({k: d.get(k) for k in ("status", "chosen", "rationale", "decided_by", "date")})
+            d.update({"status": "superseded", "replaced_by_redraft_of": iid, "replaced": L.today()})
+            L.save(d)
     req_ids = []
     for r in data["requirements"]:
         rid = L.next_id("req")
@@ -255,7 +271,7 @@ def apply_draft(iid, data, usage, kit):
                 "acceptance": acc, "priority": r.get("priority", "must"), "status": "draft",
                 "version": it["version"], "iteration": iid, "drafted_by": "claude"})
         req_ids.append(rid)
-    dec_ids = [d for d in it.get("decisions") or [] if L.get(d, {}).get("kind") == "warning"]
+    dec_ids = kept_decs
     for d in data.get("decisions") or []:
         did = L.next_id("dec")
         kind = d.get("kind", "user")
@@ -522,6 +538,9 @@ def drop(iid, reason):
                          f"{on_top[0]} first")
     it["step"] = "dropped"
     it["dropped_reason"] = reason
+    for did in it.get("decisions") or []:  # what it asked the user no longer applies
+        if L.get(did, {}).get("status") == "open":
+            L.withdraw_decision(did, f"{iid} was dropped: {reason}", by="forge")
     L.save(it)
     for r in it.get("requirements") or []:
         req = L.get(r, {})

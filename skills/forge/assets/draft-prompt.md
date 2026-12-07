@@ -23,6 +23,8 @@ How it works today (documented blocks):
 
 Issues this iteration fixes: {{issues}}
 
+{{kept}}
+
 ## Draft
 
 1. **requirements**: usually one, at most three. Title, a short description, and acceptance criteria that are observable and verifiable. Mark each criterion `test` (automated), `manual` (the user checks it by trying the product) or `review` (a reviewer reads the code). Cover what users would actually do: for a hover, also moving fast between items; for a counter, also wrap-around. Automated tests replace outside services (web APIs, hardware, paid tools) with stand-ins, so for each one the feature uses add a `manual` criterion that it works with the real thing.

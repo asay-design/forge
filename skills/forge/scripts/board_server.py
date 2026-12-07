@@ -22,6 +22,7 @@ import iterations as IT  # noqa: E402
 import kits  # noqa: E402
 import ledger as L  # noqa: E402
 import runner  # noqa: E402
+import usage  # noqa: E402
 from ledger import ForgeError  # noqa: E402
 
 STATIC = os.path.join(L.SKILL_DIR, "board")
@@ -116,6 +117,7 @@ def build_state():
         "notes": L.entities("notes"), "knowledge": L.entities("knowledge"), "docs": docs, "pipelines": pipelines_state(), "runs": runs_state(),
         "kit": kit_state(), "consultations": chat.open_consultations(), "jobs": dict(JOBS), "tags": tags,
         "pending_builds": L.pending_builds(), "tries": {i: try_info(i, t) for i, t in TRIES.items()},
+        "spend": {vid: usage.breakdown(vid) for vid in L.entities("versions")},
         "cli": {"logged_in": cli_status()}, "ledger_check": rep.as_dict(),
         "discussions": {os.path.basename(f)[:-6]: L.read_jsonl(f) for f in glob.glob(L.p("discussions", "*.jsonl"))},
     }
@@ -401,6 +403,17 @@ def decide(b):
     return {}
 
 
+def usage_import(b):
+    with LOCK:
+        return {"changed": usage.import_sessions()}
+
+
+def withdraw(b):
+    need(b, "id", "reason")
+    L.withdraw_decision(b["id"], b["reason"])
+    return {}
+
+
 def reopen(b):
     need(b, "id")
     d = L.get(b["id"])
@@ -488,6 +501,8 @@ def chat_action(kind, params):
                        "fix": p.get("fixes") or None, "draft": bool(p.get("draft", False))})
     if kind == "edit_requirement":
         return req_edit({k: v for k, v in p.items() if k in ("id", "title", "description", "acceptance")})
+    if kind == "withdraw_decision":
+        return withdraw({"id": p.get("id"), "reason": p.get("reason") or "no longer applies (from the chat)"})
     if kind == "reopen_decision":
         return reopen({"id": p.get("id"), "reason": p.get("reason") or "reopened from the chat"})
     if kind == "set_budget":
@@ -600,7 +615,7 @@ POSTS = {
     "/api/it/new": it_new, "/api/it/draft": it_draft, "/api/it/approve": it_approve, "/api/it/answer": it_answer,
     "/api/it/validate": it_validate, "/api/it/review": it_review, "/api/it/drop": it_drop,
     "/api/run/start": run_start, "/api/run/resume": run_resume, "/api/it/rebuild": it_rebuild,
-    "/api/try/start": try_start, "/api/try/stop": try_stop,
+    "/api/try/start": try_start, "/api/try/stop": try_stop, "/api/withdraw": withdraw, "/api/usage/import": usage_import,
     "/api/chat/apply": chat_apply, "/api/chat/discard": chat_discard,
     "/api/knowledge/edit": knowledge_edit, "/api/knowledge/delete": knowledge_delete,
     "/api/decide": decide, "/api/reopen": reopen,
@@ -708,6 +723,17 @@ def serve(port, demo=False):
     import atexit
     import signal
     atexit.register(stop_all_tries)  # builds started with Try it end with the board
+
+    def read_sessions():  # planning done in Claude Code sessions in this folder, read from their transcripts
+        import time
+        while True:
+            try:
+                with LOCK:
+                    usage.import_sessions()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            time.sleep(60)
+    threading.Thread(target=read_sessions, daemon=True).start()
 
     def on_term(*_):
         raise KeyboardInterrupt
