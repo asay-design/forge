@@ -2,3 +2,4 @@
 .forge-worktrees/
 __pycache__/
 *.pyc
+.venv/
