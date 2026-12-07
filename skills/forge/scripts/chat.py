@@ -130,6 +130,9 @@ def project_record():
     issues = [x for x in L.entities("issues").values() if x.get("status") in ("open", "planned")]
     if issues:
         parts.append("Open issues:\n" + "\n".join(f"- {x['id']} ({x.get('status')}): {x.get('text')}" for x in issues))
+    import iterations as _it
+    if _it.pending_note():
+        parts.append(_it.pending_note().strip())
     pend = [x for x in L.entities("decisions").values() if x.get("status") == "open"]
     if pend:
         parts.append("Decisions waiting for the user:\n" + "\n".join(f"- {x['id']} {x.get('title')} ({x.get('iteration')})" for x in pend))
@@ -265,13 +268,14 @@ def ask(text, ref=None, consult=None):
     system += "\n\n---\nThe project record:\n\n" + project_record()
     try:
         data, usage, session = runner.claude_once(prompt, d.get("model", "sonnet"), d.get("effort", "low"), schema=SCHEMA,
-                                                  system=system, session=None if resume else c["session"], resume=resume)
+                                                  system=system, session=None if resume else c["session"], resume=resume,
+                                                  cwd=L.code_root())
     except ForgeError:
         if resume:  # the session expired: start again with the context and the summary so far
             prompt = message_for(c.get("ref"), text, f"So far in this consultation: {c['summary']}\n\n" if c.get("summary") else "")
             c["session"] = str(uuid.uuid4())
             data, usage, session = runner.claude_once(prompt, d.get("model", "sonnet"), d.get("effort", "low"),
-                                                      schema=SCHEMA, system=system, session=c["session"])
+                                                      schema=SCHEMA, system=system, session=c["session"], cwd=L.code_root())
         else:
             raise
     turn = {"q": text, "a": data.get("answer", ""), "ts": L.now()}

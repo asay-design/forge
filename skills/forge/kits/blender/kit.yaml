@@ -1,5 +1,5 @@
 name: blender
-version: "1.0"
+version: "1.1"
 area: 3d
 description: Blender projects (models, scenes, add-ons, scripted generation). Checks run inside Blender in the background.
 tools:
@@ -36,6 +36,10 @@ pipelines:
       - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
     checks:
       - {id: CHK-1, name: Checks, kind: script, run: [checks], feeds: AG-1}
+try:   # Try it opens the build in Blender
+  commands:
+    - {setting: blend_file, command: ["{blender}", "{settings.blend_file}"]}
+    - {command: ["{blender}"]}
 validation_media:
   - the preview render (check `preview`)
   - open the .blend file in Blender

@@ -694,6 +694,23 @@ def start(iid):
     base = L.product_head()
     if not base:
         raise ForgeError("the product folder needs a git repository with at least one commit")
+    # one build at a time per version, each on top of the work still waiting for validation, so what the user
+    # tries includes everything before it and acceptance merges cleanly in order
+    for r in L.runs_meta():
+        other = r.get("iteration")
+        try:
+            busy = other != iid and r.get("version") == it["version"] and L.run_state(r["id"]) in ("running", "waiting", "stopped")
+        except ForgeError:
+            busy = False
+        if busy:
+            raise ForgeError(f"{other} is still building ({r['id']}, {L.run_state(r['id'])}); build {iid} once "
+                             f"{other} waits for your validation, so it is built on top of it")
+    pend = [x for x in L.pending_builds(it["version"]) if x["iteration"] != iid]
+    stacked = []
+    if pend:
+        top = pend[-1]
+        base = top["commit"] or L.git("rev-parse", top["branch"]) or base
+        stacked = list(dict.fromkeys(top["stacked_on"] + [top["iteration"]]))
     run = L.next_id("run")
     d = L.p("runs", run)
     for sub in ("logs", "prompts", "results"):
@@ -701,11 +718,11 @@ def start(iid):
     shutil.copy(L.p("pipelines", it["pipeline"] + ".yaml"), os.path.join(d, "pipeline.snapshot.yaml"))
     L.dump_yaml(os.path.join(d, "run.yaml"), {
         "id": run, "iteration": iid, "version": it["version"], "pipeline": it["pipeline"],
-        "kit": (L.config().get("kit") or {}), "commits": {"base": base, "end": None},
+        "kit": (L.config().get("kit") or {}), "commits": {"base": base, "end": None}, "stacked_on": stacked,
         "started": L.now(), "ended": None, "result": "running", "runner_pid": None})
     it.setdefault("runs", []).append(run)
     L.save(it)
-    L.emit(run, "run_started", iteration=iid, base=base)
+    L.emit(run, "run_started", iteration=iid, base=base, stacked_on=stacked)
     L.ledger_commit(f"{run} started for {iid}")
     return run
 

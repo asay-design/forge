@@ -40,6 +40,24 @@ Resume after an answer, a budget change or a crash: `forge.py run exec --resume 
 - `--ok` merges the integration branch into their current branch (which must be clean) with the iteration's title as the message, then deletes the run's branches and worktrees.
 - `--issue "…"` records `ISS-…`; a fix iteration follows.
 
+### Where the build lives until it is accepted
+
+A build stays in its run's integration branch (`forge/RUN-NNNN/integration`, worktree under
+`~/.forge/worktrees/`) until the user accepts it; the project folder only has accepted work. So:
+
+- **Try it** (board, Validation) starts that build from its own folder with the kit's `try` command
+  (web: the `serve` setting with `{port}`, else `serve.py PORT`, else a static server) on a free port.
+  Never send the user to the project folder to try a build.
+- **Builds stack.** One build at a time per version; a new build starts on top of the newest build still
+  waiting for validation (`run.yaml → stacked_on`), so what the user tries contains everything before it.
+  Accept in order: accepting a stacked build whose base is not accepted yet is refused. A build that
+  conflicts with work accepted after it was built goes back with `it rebuild` (board: Rebuild on top).
+- **Drafts and the chat read the newest build** (`ledger.code_root()`) and are told which iterations are
+  built but not accepted, so they never conclude that pending work is missing.
+- **What the tests cannot prove** is shown at validation: the criteria marked `manual`, and the outside
+  services the build uses (reported by the test writer as `simulated`, plus every outside address in the
+  files the run changed). The user ticks the manual criteria they checked; they are kept in the verdict.
+
 ## 5 · Technical review
 
 `forge.py it review IT-…` (the board starts it after accepting): one call (model `defaults.review`) with the design, the builders' own explanations (they write them while their context is cached) and the diff summary. It writes the iteration's `explanation` and `deviations`, and updates `docs/index.yaml` and `docs/<block>.md`. The user asks anything in the chat.

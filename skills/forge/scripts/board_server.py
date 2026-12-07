@@ -31,6 +31,7 @@ DEMO = False
 PORT = 7777
 LOCK = threading.RLock()
 JOBS = {}          # key -> {"kind", "ref", "started", "error"?}; finished jobs are dropped
+TRIES = {}         # iteration -> the build the user is trying: {"proc", "port", "url", "worktree", "includes", ...}
 _cache = {"etag": None, "state": None}
 _cli = {"checked": 0, "logged_in": None}
 
@@ -51,6 +52,7 @@ def ledger_etag():
         h.update(f"{f}{st.st_mtime_ns}{st.st_size}".encode())
     h.update(json.dumps(JOBS, sort_keys=True, default=str).encode())
     h.update(str(_cli["logged_in"]).encode())
+    h.update(json.dumps({i: [t["port"], try_alive(t)] for i, t in TRIES.items()}).encode())
     return h.hexdigest()[:16]
 
 
@@ -113,6 +115,7 @@ def build_state():
         "requirements": L.requirements(), "decisions": L.entities("decisions"), "issues": L.entities("issues"),
         "notes": L.entities("notes"), "knowledge": L.entities("knowledge"), "docs": docs, "pipelines": pipelines_state(), "runs": runs_state(),
         "kit": kit_state(), "consultations": chat.open_consultations(), "jobs": dict(JOBS), "tags": tags,
+        "pending_builds": L.pending_builds(), "tries": {i: try_info(i, t) for i, t in TRIES.items()},
         "cli": {"logged_in": cli_status()}, "ledger_check": rep.as_dict(),
         "discussions": {os.path.basename(f)[:-6]: L.read_jsonl(f) for f in glob.glob(L.p("discussions", "*.jsonl"))},
     }
@@ -256,9 +259,95 @@ def it_answer(b):
     return {}
 
 
+# ---------------------------------------------------------------- Try it: run a build waiting for validation
+def free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def try_alive(t):
+    return t and t["proc"].poll() is None
+
+
+def try_info(iid, t):
+    return {k: t[k] for k in ("port", "url", "worktree", "includes", "started", "run", "argv")} | {"alive": try_alive(t)}
+
+
+def try_start(b):
+    need(b, "id")
+    iid = b["id"]
+    with LOCK:
+        t = TRIES.get(iid)
+        if try_alive(t):
+            return try_info(iid, t)
+        build = next((x for x in L.pending_builds(L.get(iid).get("version")) if x["iteration"] == iid), None)
+        if not build or not build.get("worktree") or not os.path.isdir(build["worktree"]):
+            raise ApiError(f"{iid} has no build waiting for validation")
+        kit = kits.load()
+        port = free_port()
+        try:
+            argv, url = kits.try_plan(kit, build["worktree"], port)
+        except ForgeError as e:
+            raise ApiError(str(e))
+        log_path = os.path.join(L.run_dir(build["run"]), "try.log")
+        log = open(log_path, "w", encoding="utf-8")
+        log.write("$ " + " ".join(argv) + "\n")
+        log.flush()
+        import subprocess
+        proc = subprocess.Popen(argv, cwd=build["worktree"], stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PORT": str(port)})
+        t = TRIES[iid] = {"proc": proc, "port": port, "url": url, "worktree": build["worktree"], "run": build["run"],
+                          "includes": build["stacked_on"] + [iid], "started": L.now(), "argv": argv, "log": log_path}
+    if url:  # wait until it answers, or report why it did not start
+        import socket
+        import time
+        end = time.time() + 20
+        while time.time() < end:
+            if proc.poll() is not None:
+                TRIES.pop(iid, None)
+                raise ApiError(f"the build stopped at once: {open(log_path, errors='replace').read()[-400:]}")
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                break
+            except OSError:
+                time.sleep(0.25)
+    return try_info(iid, t)
+
+
+def try_stop(b):
+    need(b, "id")
+    stop_try(b["id"])
+    return {}
+
+
+def stop_try(iid):
+    import signal
+    t = TRIES.pop(iid, None)
+    if try_alive(t):
+        try:
+            os.killpg(t["proc"].pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            t["proc"].wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            os.killpg(t["proc"].pid, signal.SIGKILL)
+
+
+def stop_all_tries():
+    for iid in list(TRIES):
+        stop_try(iid)
+
+
 def it_validate(b):
     need(b, "id")
-    res = IT.validate(b["id"], ok=bool(b.get("ok")), issue=b.get("issue"), note=b.get("note"))
+    if b.get("ok"):
+        stop_try(b["id"])  # its folder goes away once merged
+    res = IT.validate(b["id"], ok=bool(b.get("ok")), issue=b.get("issue"), note=b.get("note"), manual=b.get("manual"))
     if b.get("ok") and b.get("review", True):
         job(f"review:{b['id']}", "explaining", b["id"], lambda: IT.review(b["id"]))
     return res
@@ -267,6 +356,12 @@ def it_validate(b):
 def it_review(b):
     need(b, "id")
     return job(f"review:{b['id']}", "explaining", b["id"], lambda: IT.review(b["id"]))
+
+
+def it_rebuild(b):
+    need(b, "id")
+    IT.rebuild(b["id"])
+    return run_start({"id": b["id"]})
 
 
 def it_drop(b):
@@ -504,7 +599,8 @@ def profile_detail(b):
 POSTS = {
     "/api/it/new": it_new, "/api/it/draft": it_draft, "/api/it/approve": it_approve, "/api/it/answer": it_answer,
     "/api/it/validate": it_validate, "/api/it/review": it_review, "/api/it/drop": it_drop,
-    "/api/run/start": run_start, "/api/run/resume": run_resume,
+    "/api/run/start": run_start, "/api/run/resume": run_resume, "/api/it/rebuild": it_rebuild,
+    "/api/try/start": try_start, "/api/try/stop": try_stop,
     "/api/chat/apply": chat_apply, "/api/chat/discard": chat_discard,
     "/api/knowledge/edit": knowledge_edit, "/api/knowledge/delete": knowledge_delete,
     "/api/decide": decide, "/api/reopen": reopen,
@@ -609,7 +705,16 @@ def make_server(port, demo=False):
 def serve(port, demo=False):
     srv = make_server(port, demo)
     print(f"Forge board for {os.path.abspath('.')} → http://127.0.0.1:{port}  (Ctrl+C to stop)", flush=True)
+    import atexit
+    import signal
+    atexit.register(stop_all_tries)  # builds started with Try it end with the board
+
+    def on_term(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_term)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        stop_all_tries()

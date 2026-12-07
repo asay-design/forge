@@ -1,5 +1,5 @@
 name: unity
-version: "1.0"
+version: "1.1"
 area: game development
 description: Unity projects. EditMode (and optionally PlayMode) tests in batch mode through the unity CLI; compiler warnings from Logs/Editor.log.
 tools:
@@ -29,6 +29,9 @@ pipelines:
       - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
     checks:
       - {id: CHK-1, name: Tests, kind: script, run: [tests], feeds: AG-1}
+try:   # Try it opens the build in the Unity editor
+  commands:
+    - {command: ["{unity}", "open", "."]}
 validation_media:
   - open the project in Unity and press Play (`unity open .`)
 explain_with:

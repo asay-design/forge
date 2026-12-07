@@ -16,7 +16,7 @@ Requirements so far:
 How it works today (documented blocks):
 {{docs}}
 
-Files in the product:
+{{pending}}Files in the product:
 ```
 {{files}}
 ```
@@ -25,7 +25,7 @@ Issues this iteration fixes: {{issues}}
 
 ## Draft
 
-1. **requirements**: usually one, at most three. Title, a short description, and acceptance criteria that are observable and verifiable. Mark each criterion `test` (automated), `manual` (the user checks it by trying the product) or `review` (a reviewer reads the code). Cover what users would actually do: for a hover, also moving fast between items; for a counter, also wrap-around.
+1. **requirements**: usually one, at most three. Title, a short description, and acceptance criteria that are observable and verifiable. Mark each criterion `test` (automated), `manual` (the user checks it by trying the product) or `review` (a reviewer reads the code). Cover what users would actually do: for a hover, also moving fast between items; for a counter, also wrap-around. Automated tests replace outside services (web APIs, hardware, paid tools) with stand-ins, so for each one the feature uses add a `manual` criterion that it works with the real thing.
 2. **design**: `summary` (two or three sentences on how it will work), `approach` (the key mechanism in plain words), `diagram` (nodes and edges of the parts involved and what flows between them), `files` (every file to create or change), `tests` (test names, `test_REQ_NNN_x_…` style with placeholders for the number).
 3. **decisions**: every choice with more than one reasonable answer. Each library, framework, data source, protocol or file layout your design names was such a choice: record it. An empty list is almost never right; the user reads these to learn why the product is built the way it is.
    - `kind: user` when the choice changes something observable from outside the product (behaviour, interfaces, required performance, cost, compatibility, anything irreversible), and always for these topics:

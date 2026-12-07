@@ -136,3 +136,26 @@ def test_chat_actions_and_knowledge_from_the_board(board, env):
     assert board.req("POST", "/api/knowledge/edit", {"id": "KN-001", "body": "edited"})[0] == 200
     assert board.req("POST", "/api/knowledge/delete", {"id": "KN-001"})[0] == 200
     assert "KN-001" not in board.req("GET", "/api/state")[1]["knowledge"]
+
+
+def test_try_it_runs_the_build_waiting_for_validation(board, env):
+    import urllib.request
+    code, r = board.req("POST", "/api/run/start", {"id": "IT-001"})
+    end = time.time() + 60
+    while time.time() < end and board.req("GET", "/api/state")[1]["iterations"]["IT-001"]["step"] != "validate":
+        time.sleep(0.3)
+    st = board.req("GET", "/api/state")[1]
+    assert [x["iteration"] for x in st["pending_builds"]] == ["IT-001"]
+    # the web kit finds nothing to start in this build (no serve.py, no index.html) and says how to set it
+    code, r = board.req("POST", "/api/try/start", {"id": "IT-001"})
+    assert code == 400 and "serve" in r["error"]
+    assert board.req("POST", "/api/kit/settings", {"settings": {"serve": "python3 -m http.server {port} --bind 127.0.0.1"}})[0] == 200
+    code, r = board.req("POST", "/api/try/start", {"id": "IT-001"})
+    assert code == 200 and r["alive"] and r["includes"] == ["IT-001"], r
+    wt = st["pending_builds"][0]["worktree"]
+    listing = urllib.request.urlopen(r["url"], timeout=10).read().decode()
+    assert "src/" in listing and r["argv"][-1] == "127.0.0.1"  # served from the build's own folder
+    assert board.req("GET", "/api/state")[1]["tries"]["IT-001"]["alive"]
+    assert board.req("POST", "/api/try/stop", {"id": "IT-001"})[0] == 200
+    assert "IT-001" not in board.req("GET", "/api/state")[1]["tries"]
+    assert os.path.isdir(wt)

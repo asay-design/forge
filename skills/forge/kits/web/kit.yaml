@@ -1,12 +1,12 @@
 name: web
-version: "1.1"
+version: "1.2"
 area: web development
 description: Web apps tested with pytest (and Playwright for the browser). Results come from JUnit XML.
 tools:
   python: [".venv/bin/python", "venv/bin/python", "python3"]
 settings:
   tests_path: tests          # what pytest runs
-  serve: ""                  # how to start the app for validation, e.g. ".venv/bin/uvicorn src.server.main:app"
+  serve: ""                  # how Try it starts the app, with {port}; empty: serve.py PORT, else a static server
 test_rules:
   - Import the code under test inside each test function, so a missing module fails each test on its own instead of the whole file.
 agent_commands: [python, python3, .venv/bin/python, pytest, ls, cat, mkdir, curl, git diff, git status]   # curl: libraries and data the design stores locally
@@ -42,8 +42,15 @@ pipelines:
     checks:
       - {id: CHK-1, name: Tests A, kind: script, run: [tests], feeds: AG-2}
       - {id: CHK-2, name: Tests B, kind: script, run: [tests], feeds: AG-3}
+try:   # how the board's Try it starts a build waiting for validation, from that build's own folder
+  url: "http://127.0.0.1:{port}/"
+  commands:   # the first that applies
+    - {setting: serve}                              # the project's own command (use {port}), e.g. ".venv/bin/uvicorn app:app --port {port}"
+    - {file: serve.py, command: ["{python}", "serve.py", "{port}"]}
+    - {file: web/index.html, command: ["{python}", "-m", "http.server", "{port}", "--bind", "127.0.0.1", "--directory", "web"]}
+    - {file: index.html, command: ["{python}", "-m", "http.server", "{port}", "--bind", "127.0.0.1"]}
 validation_media:
-  - Start the app (settings.serve) and use it in the browser
+  - Try it starts this build (not your project folder, which only has accepted work) and opens it in the browser
 explain_with:
   - request flow from the browser to the server and back
   - which file handles each part of the page

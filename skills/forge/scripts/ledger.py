@@ -799,6 +799,68 @@ def runs_meta():
     return out
 
 
+def pending_builds(version=None):
+    """Iterations built and waiting for the user's validation, oldest first: their code lives only in the
+    run's integration branch until accepted. Each new build of the version is stacked on the last one."""
+    version = version or config().get("current_version")
+    out = []
+    for vid in [version]:
+        for iid in (get(vid, {}) or {}).get("iterations") or []:
+            it = get(iid, {})
+            if it.get("step") != "validate" or not it.get("runs"):
+                continue
+            run = it["runs"][-1]
+            ry = os.path.join(run_dir(run), "run.yaml")
+            meta = load_yaml(ry) if os.path.exists(ry) else {}
+            integ = meta.get("integration") or {}
+            if meta.get("result") != "pass" or not integ.get("branch"):
+                continue
+            out.append({"iteration": iid, "title": it.get("title"), "run": run, "branch": integ["branch"],
+                        "worktree": integ.get("worktree"), "commit": (meta.get("commits") or {}).get("end"),
+                        "stacked_on": meta.get("stacked_on") or [], "started": meta.get("started") or "",
+                        "simulated": simulated_services(meta)})
+    return sorted(out, key=lambda x: x["run"])
+
+
+HOST_RE = re.compile(r"https?://([a-z0-9.-]+\.[a-z]{2,})", re.I)
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "example.com", "example.org", "test", "invalid")
+
+
+def simulated_services(meta):
+    """Outside services a build depends on, which its automated tests cannot prove (they run offline or with
+    stand-ins): what the test writer reported, plus every outside address in the files the run changed
+    (deterministic, so it also works for runs whose writer did not report it)."""
+    out = []
+    rdir = os.path.join(run_dir(meta["id"]), "results")
+    for f in sorted(glob.glob(os.path.join(rdir, "*.report.yaml"))):
+        for x in load_yaml(f).get("simulated") or []:
+            if str(x).strip() and str(x).strip() not in out:
+                out.append(str(x).strip())
+    wt = (meta.get("integration") or {}).get("worktree")
+    base, end = (meta.get("commits") or {}).get("base"), (meta.get("commits") or {}).get("end")
+    if wt and base and end and os.path.isdir(wt):
+        hosts = []
+        for f in (git("diff", "--name-only", base, end, cwd=wt) or "").splitlines():
+            fp = os.path.join(wt, f)
+            if not os.path.isfile(fp) or os.path.getsize(fp) > 200_000 or ".min." in f:
+                continue  # vendored libraries and data files carry unrelated addresses
+            for h in HOST_RE.findall(open(fp, errors="replace").read()):
+                h = h.lower()
+                if not h.endswith(LOCAL_HOSTS) and not h.endswith((".test", ".invalid", ".local")) and h not in hosts:
+                    hosts.append(h)
+        known = " ".join(out).lower()
+        out += [f"{h} (used by this build)" for h in hosts if h not in known]
+    return out
+
+
+def code_root():
+    """Where the latest code is: the newest build waiting for validation (it includes the earlier ones it was
+    stacked on), else the product folder. Drafts and the chat read it so they see work not yet accepted."""
+    pend = pending_builds()
+    wt = pend[-1]["worktree"] if pend else None
+    return wt if wt and os.path.isdir(wt) else "."
+
+
 def accepted_warnings():
     """Warnings the user accepted (and that haven't expired), as tool_id+file keys."""
     out = []

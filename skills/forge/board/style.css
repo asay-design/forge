@@ -527,3 +527,11 @@ button.chip { border: 0; cursor: pointer; font: inherit; }
 button.chip.active { background: var(--accent-wash); color: var(--accent); }
 
 .msg.pending { opacity: .8; }
+
+/* Try it and validation */
+.try-box { border: 1px dashed var(--line-2); border-radius: 10px; padding: 8px 10px; display: grid; gap: 4px; margin: 6px 0; }
+.try-box.on { border-style: solid; border-color: var(--accent); background: var(--accent-wash); }
+.check-row { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; font-size: 14px; }
+.check-row input { margin-top: 3px; }
+.warn-box { border: 1px solid var(--warn); background: var(--warn-wash); border-radius: 10px; padding: 8px 12px; }
+.warn-box ul { margin: 4px 0 0 18px; padding: 0; }

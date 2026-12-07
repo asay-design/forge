@@ -99,7 +99,7 @@ async function api(path, body, okMsg) {
   try {
     const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     const d = await r.json();
-    if (!r.ok) { toast(d.error || 'Something went wrong', true); return null; }
+    if (!r.ok) { UI.lastError = d.error || ''; toast(d.error || 'Something went wrong', true); return null; }
     if (okMsg) toast(typeof okMsg === 'function' ? okMsg(d) : okMsg);
     S.etag = null;
     await poll();

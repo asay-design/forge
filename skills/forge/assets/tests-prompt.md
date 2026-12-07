@@ -30,5 +30,8 @@ Finish with only this JSON:
 
 ```json
 {"changed_files": ["..."], "notes": "one or two lines", "questions": [],
+ "simulated": ["each outside service, device or data your tests replace with a stand-in, e.g. \"restcountries.com country facts\""],
  "explanation": "Markdown for the user: what each test checks and how, criterion by criterion."}
 ```
+
+`simulated` matters: passing tests prove nothing about those services, so the user is asked to check them by hand.

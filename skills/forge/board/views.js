@@ -70,8 +70,7 @@ function nextStepFor(it, run) {
       if (run.state === 'waiting' || run.state === 'stopped') return h('button', { class: 'btn primary', onclick: () => api('/api/run/resume', { run: run.id }, 'Resumed') }, 'Resume the build');
       return h('button', { class: 'btn', onclick: () => { UI.it = it.id; location.hash = 'pipeline'; } }, 'Watch it in the pipeline');
     case 'validate':
-      return [h('button', { class: 'btn primary', onclick: () => validateDialog(it) }, 'Try it and decide'),
-        kit?.validation_media?.length ? h('span', { class: 'muted small' }, 'How to try it: ' + kit.validation_media.join(' · ')) : null];
+      return [h('button', { class: 'btn primary', onclick: () => validateDialog(it) }, 'Try it and decide'), tryBox(it)];
     case 'review':
       return jobChip(`review:${it.id}`, 'Claude is explaining the build')
         || h('button', { class: 'btn primary', onclick: () => api('/api/it/review', { id: it.id }, 'Explaining…') }, 'Explain the build');
@@ -82,20 +81,62 @@ function nextStepFor(it, run) {
   }
 }
 
+// Try it: Forge runs the build waiting for validation (its own folder), never the project folder,
+// which only has accepted work.
+function pendingBuild(it) { return (D().pending_builds || []).find((x) => x.iteration === it.id); }
+function tryBox(it, big) {
+  const el = tryBoxInner(it, big);
+  if (el) { el.dataset.it = it.id; el.dataset.big = big ? '1' : ''; }
+  return el;
+}
+function refreshTryBoxes(it) {  // dialogs are not redrawn by the poll: swap the boxes in place
+  document.querySelectorAll(`.try-box[data-it="${it.id}"]`).forEach((x) => x.replaceWith(tryBox(it, !!x.dataset.big)));
+}
+function tryBoxInner(it, big) {
+  const t = D().tries?.[it.id]; const pb = pendingBuild(it);
+  if (!pb) return null;
+  const others = (pb.stacked_on || []);
+  const what = h('div', { class: 'small muted' }, `You try ${it.id}'s build`, others.length ? `, which also contains ${others.join(', ')} (built before it, not accepted yet)` : '',
+    '. Your project folder only gets it when you accept.');
+  if (t?.alive) return h('div', { class: 'try-box on' },
+    h('div', { class: 'row' }, chip('active', 'running'), t.url ? h('a', { class: 'btn sm primary', href: t.url, target: '_blank', rel: 'noopener' }, `Open ${t.url}`) : h('span', null, 'Opened in its app'),
+      h('div', { class: 'grow' }), h('button', { class: 'btn sm ghost', onclick: async () => { await api('/api/try/stop', { id: it.id }, 'Stopped'); refreshTryBoxes(it); } }, 'Stop')), what);
+  return h('div', { class: 'try-box' }, h('div', { class: 'row' },
+    h('button', { class: 'btn ' + (big ? 'primary' : 'sm'), onclick: async () => {
+      const r = await api('/api/try/start', { id: it.id }, (x) => x.url ? `Running on ${x.url}` : 'Started');
+      refreshTryBoxes(it);
+      if (r?.url) window.open(r.url, '_blank', 'noopener'); } }, 'Try it'),
+    h('span', { class: 'small muted' }, 'starts this build on a free port')), what);
+}
+
 function validateDialog(it) {
-  const run = latestRunOf(it);
-  const wt = run?.integration?.worktree;
+  const d = D(); const pb = pendingBuild(it);
+  const waitingFor = (pb?.stacked_on || []).filter((x) => d.iterations[x]?.step === 'validate');
+  const crit = (it.requirements || []).flatMap((r) => (d.requirements[r]?.acceptance || []).filter((c) => c.check === 'manual'));
+  const ticks = crit.map((c) => { const box = h('input', { type: 'checkbox' }); box.dataset.id = c.id; return [box, c]; });
   const issue = h('textarea', { class: 'input', rows: 3, placeholder: 'What is wrong, in your words (it becomes an issue and the next fix iteration)' });
   modal(`Try ${it.id} · ${it.title}`, [
-    h('p', null, 'The build is ready on its own branch. Try it, then accept it (it is merged into your branch) or report what is wrong.'),
-    wt ? h('div', null, h('div', { class: 'muted small' }, 'Built version, ready to try in:'), h('code', { class: 'cmd' }, wt)) : null,
-    D().kit?.validation_media?.length ? h('ul', null, D().kit.validation_media.map((m) => h('li', null, m))) : null,
+    tryBox(it, true),
+    crit.length ? h('div', null, h('div', { class: 'subhead' }, 'Only you can check these'),
+      ticks.map(([box, c]) => h('label', { class: 'check-row' }, box, h('span', null, h('b', { class: 'mono small' }, c.id), ' ', c.text)))) : null,
+    pb?.simulated?.length ? h('div', { class: 'warn-box' }, h('div', { class: 'subhead' }, 'Not proven by the automated tests'),
+      h('div', { class: 'small' }, 'The tests run without these outside services (offline or with stand-ins). Passing tests say nothing about them: check them in the running build.'),
+      h('ul', { class: 'small' }, pb.simulated.map((x) => h('li', null, x)))) : null,
+    waitingFor.length ? h('div', { class: 'chip warn wrapchip' }, `Accept ${waitingFor.join(', ')} first: this build contains it.`) : null,
     h('label', { class: 'field' }, 'Report a problem', issue),
   ], (close) => [
     h('button', { class: 'btn', onclick: async () => { if (!issue.value.trim()) { toast('Describe the problem first', true); return; }
       if (await api('/api/it/validate', { id: it.id, issue: issue.value }, 'Problem recorded')) close(); } }, 'Report the problem'),
-    h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/it/validate', { id: it.id, ok: true }, 'Accepted and merged')) close(); } }, 'Accept'),
+    h('button', { class: 'btn primary', disabled: waitingFor.length > 0, onclick: async () => {
+      const manual = ticks.filter(([b]) => b.checked).map(([b]) => b.dataset.id);
+      const r = await api('/api/it/validate', { id: it.id, ok: true, manual }, 'Accepted and merged');
+      if (r) close(); else if (/rebuild it on top/.test(UI.lastError || '')) rebuildOffer(it, close); } }, 'Accept'),
   ]);
+}
+
+function rebuildOffer(it, close) {
+  modal(`Rebuild ${it.id}?`, [h('p', null, `${it.id}'s build conflicts with work you accepted after it was built. Forge can build it again on top of that work; nothing in your project changes until you accept the new build.`)],
+    (c2) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/it/rebuild', { id: it.id }, 'Building again on top')) { c2(); close(); } } }, 'Rebuild on top')]);
 }
 
 function actionList() {

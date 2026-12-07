@@ -88,8 +88,18 @@ def project_brief(kit):
 
 
 # ---------------------------------------------------------------- context pack
+def pending_note():
+    """Built iterations the user has not accepted yet: their code is only in the newest build, which Claude reads."""
+    pend = L.pending_builds()
+    if not pend:
+        return ""
+    return ("Built and waiting for the user's validation (not in the project folder yet; the folder you are in and the "
+            "file list below are the newest build, which includes all of them):\n"
+            + "\n".join(f"- {x['iteration']} {x['title']} ({x['run']})" for x in pend) + "\n\n")
+
+
 def file_tree(limit=250):
-    out = L.git("ls-files") or ""
+    out = L.git("ls-files", cwd=L.code_root()) or ""
     files = [f for f in out.splitlines() if f]
     more = len(files) - limit
     return "\n".join(files[:limit]) + (f"\n… and {more} more" if more > 0 else "")
@@ -128,6 +138,7 @@ def draft_context(it, kit):
         "requirements": "\n".join(others) or "(none yet)",
         "docs": docs_digest(),
         "files": file_tree(),
+        "pending": pending_note(),
         "templates": tpls,
         "user_decisions": "\n".join(f"- {x}" for x in kit.get("user_decisions") or []) or "- (none listed)",
         "weak_at": "\n".join(f"- {x}" for x in kit.get("weak_at") or []) or "- (nothing listed)",
@@ -209,7 +220,8 @@ def draft(iid):
     ctx = draft_context(it, kit)
     prompt = runner.render("draft-prompt.md", ctx)
     d = (L.config().get("defaults") or {}).get("draft") or {"model": "sonnet", "effort": "medium"}
-    data, usage, _ = runner.claude_once(prompt, d.get("model", "sonnet"), d.get("effort", "medium"), schema=DRAFT_SCHEMA)
+    data, usage, _ = runner.claude_once(prompt, d.get("model", "sonnet"), d.get("effort", "medium"), schema=DRAFT_SCHEMA,
+                                        cwd=L.code_root())
     return apply_draft(iid, data, usage, kit)
 
 
@@ -354,7 +366,7 @@ def answer(iid, qid, text):
     return q
 
 
-def validate(iid, ok=False, issue=None, note=None, merge=True):
+def validate(iid, ok=False, issue=None, note=None, merge=True, manual=None):
     it = L.get(iid)
     if it.get("step") != "validate":
         raise ForgeError(f"{iid} is at step {it.get('step')}, not waiting for validation")
@@ -370,10 +382,16 @@ def validate(iid, ok=False, issue=None, note=None, merge=True):
         raise ForgeError("say --ok or --issue \"what is wrong\"")
     run = (it.get("runs") or [None])[-1]
     meta = L.load_yaml(os.path.join(L.run_dir(run), "run.yaml")) if run else {}
+    waiting = [x for x in meta.get("stacked_on") or [] if L.get(x, {}).get("step") == "validate"]
+    if waiting:
+        raise ForgeError(f"{iid} was built on top of {', '.join(waiting)}, which you have not accepted yet: "
+                         f"accept {waiting[0]} first (what you tried includes it)")
     commit = None
     if merge and (meta.get("integration") or {}).get("branch"):
         commit = merge_into_product(it, meta)
     it["verdict"] = {"ok": True, "by": "user", "date": L.today(), "note": note}
+    if manual is not None:  # the manual criteria the user ticked as checked by hand
+        it["verdict"]["manual_checked"] = list(manual)
     it["step"] = "review"
     if commit:
         it.setdefault("commits", []).append(commit)
@@ -395,7 +413,8 @@ def merge_into_product(it, meta):
     ok, outp = L.git_ok("merge", "--no-ff", "-m", it["title"], branch)
     if not ok:
         L.git_ok("merge", "--abort")
-        raise ForgeError(f"could not merge the work into your branch: {outp[-300:]}")
+        raise ForgeError(f"{it['id']}'s build conflicts with work accepted since it was built. Nothing was changed: "
+                         f"rebuild it on top (`forge.py it rebuild {it['id']}`, or Rebuild on the board). {outp[-200:]}")
     commit = L.product_head()
     cleanup(meta)
     return commit
@@ -481,8 +500,26 @@ def apply_review(iid, data, usage):
     return {"iteration": iid, "blocks": sorted(blocks), "usage": usage}
 
 
+def rebuild(iid):
+    """Send an iteration waiting for validation back to the build step, to build it again on top of the latest work."""
+    it = L.get(iid)
+    if it.get("step") not in ("validate", "build"):
+        raise ForgeError(f"{iid} is at step {it.get('step')}")
+    on_top = [x["iteration"] for x in L.pending_builds(it["version"]) if iid in x["stacked_on"]]
+    if on_top:
+        raise ForgeError(f"{', '.join(on_top)} was built on top of {iid}; accept or drop it first")
+    it["step"] = "build"
+    L.save(it)
+    L.ledger_commit(f"{iid} back to build, to rebuild it on top of the latest work")
+    return it
+
+
 def drop(iid, reason):
     it = L.get(iid)
+    on_top = [x["iteration"] for x in L.pending_builds(it.get("version")) if iid in x["stacked_on"]]
+    if on_top:
+        raise ForgeError(f"{', '.join(on_top)} was built on top of {iid} and includes its code: drop or rebuild "
+                         f"{on_top[0]} first")
     it["step"] = "dropped"
     it["dropped_reason"] = reason
     L.save(it)
@@ -533,6 +570,9 @@ def cmd_it(a):
         else:
             res = review(a.id)
         print(f"{a.id} done; documented blocks: {', '.join(res['blocks'])}")
+    elif a.sub == "rebuild":
+        rebuild(a.id)
+        print(f"{a.id} is back at build: `forge.py run exec {a.id}` builds it on top of the latest work")
     elif a.sub == "drop":
         drop(a.id, a.reason)
         print(f"{a.id} dropped")
@@ -585,6 +625,9 @@ def register(sub):
     s = i.add_parser("review", help="Claude explains the build and updates How it works")
     s.add_argument("id")
     s.add_argument("--from-file")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("rebuild", help="build an iteration again on top of the latest work")
+    s.add_argument("id")
     s.set_defaults(fn=cmd_it)
     s = i.add_parser("drop")
     s.add_argument("id")

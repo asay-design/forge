@@ -267,3 +267,78 @@ print(json.dumps(res))
     os.chdir(env.root)
     import ledger as L
     assert L.accepted_warnings()[0]["tool_id"] == "W-42"
+
+
+DRAFT2 = {
+    "title": "Shout",
+    "requirements": [{"title": "Shout text", "description": "Uppercase a title.",
+                      "acceptance": [{"text": "uppercases", "check": "test"},
+                                     {"text": "works with the real greeting service", "check": "manual"}]}],
+    "design": {"summary": "shout() in src/shout.py.", "files": [{"path": "src/shout.py", "change": "new"}],
+               "diagram": {"nodes": [{"id": "shout", "label": "shout()"}], "edges": []}},
+    "decisions": [], "pipeline": {"template": "feature", "agents": [{"id": "AG-2", "owns": ["src/**"]}]},
+}
+SHOUT_TESTS = '''import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+
+def test_REQ_002_a_uppercases():
+    from shout import shout
+    from slug import slugify  # the earlier iteration's code must be here: this build is stacked on it
+    assert shout(slugify("hi there")) == "HI-THERE"
+'''
+
+
+def test_builds_stack_on_work_waiting_for_validation_and_are_accepted_in_order(env):
+    env.scenario({"rules": [
+        {"match": "Shout text", "sequence": [
+            {"writes": {"tests/test_shout.py": SHOUT_TESTS}, "result": {**report(), "simulated": ["greeting API"]}},
+            {"writes": {"src/shout.py": "URL = 'https://api.greetings.example.net/v1'\n\ndef shout(t):\n    return t.upper()\n"},
+             "result": report()}]},
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
+    ]})
+    setup(env)
+    assert "pass" in env.forge("run", "exec", "IT-001").stdout
+    env.forge("it", "new", "Shout")
+    path = os.path.join(env.home, "draft2.json")
+    json.dump(DRAFT2, open(path, "w"))
+    env.forge("it", "draft", "IT-002", "--from-file", path)
+    env.forge("it", "approve", "IT-002")
+    r = env.forge("run", "exec", "IT-002")
+    assert "pass" in r.stdout, r.stdout + r.stderr  # its test imports IT-001's slug.py: only true when stacked
+    meta = y(env, "runs", "RUN-0002", "run.yaml")
+    assert meta["stacked_on"] == ["IT-001"] and meta["commits"]["base"] == y(env, "runs", "RUN-0001", "run.yaml")["commits"]["end"]
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "skills", "forge", "scripts"))
+    import ledger as L
+    cwd = os.getcwd()
+    os.chdir(env.root)
+    try:
+        pend = L.pending_builds()
+        assert [x["iteration"] for x in pend] == ["IT-001", "IT-002"]
+        assert pend[1]["simulated"][0] == "greeting API" and any("greetings.example.net" in x for x in pend[1]["simulated"])
+        assert L.code_root() == pend[1]["worktree"]  # drafts and the chat read the newest build
+    finally:
+        os.chdir(cwd)
+    # accepting out of order is refused; in order, both merge
+    assert "accept IT-001 first" in env.forge("it", "validate", "IT-002", "--ok", ok=False).stderr
+    env.forge("it", "validate", "IT-001", "--ok")
+    env.forge("it", "validate", "IT-002", "--ok")
+    assert os.path.exists(env.path("src", "slug.py")) and os.path.exists(env.path("src", "shout.py"))
+    assert y(env, "iterations", "IT-002.yaml")["step"] == "review"
+
+
+def test_one_build_at_a_time_per_version(env):
+    env.scenario({"rules": [{"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report(),
+                             "sleep": 3},
+                            {"match": "a builder", "writes": {"src/slug.py": RIGHT}, "result": report()}]})
+    setup(env)
+    env.forge("run", "exec", "IT-001", "--detach")
+    env.forge("it", "new", "Shout")
+    path = os.path.join(env.home, "draft2.json")
+    json.dump(DRAFT2, open(path, "w"))
+    env.forge("it", "draft", "IT-002", "--from-file", path)
+    env.forge("it", "approve", "IT-002")
+    import time
+    time.sleep(1)
+    assert "still building" in env.forge("run", "exec", "IT-002", ok=False).stderr

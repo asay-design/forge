@@ -192,6 +192,31 @@ def expand(argv, ctx, kit, root):
     return out
 
 
+def try_plan(kit, root, port):
+    """How Try it starts the build in `root`: (argv, url or None). The first `try.commands` entry that applies wins:
+    `setting` (a non-empty kit setting holding the project's own command), `file` (exists in the build)."""
+    import shlex
+    t = kit.get("try") or {}
+    ctx = {"root": os.path.abspath(root), "port": port, "kit": kit.get("dir", "")}
+    for c in t.get("commands") or []:
+        if c.get("file") and not os.path.exists(os.path.join(root, c["file"])):
+            continue
+        cmd = c.get("command")
+        if c.get("setting"):
+            val = (kit.get("settings") or {}).get(c["setting"])
+            if val in (None, ""):
+                continue
+            if not cmd:
+                cmd = shlex.split(str(val))
+        if not cmd:
+            continue
+        argv = expand(cmd if isinstance(cmd, list) else shlex.split(cmd), ctx, kit, root)
+        url = t.get("url")
+        return argv, (url.replace("{port}", str(port)) if url else None)
+    raise ForgeError(f"kit {kit['name']} does not know how to start this build"
+                     + (f" (set kit setting `serve`, e.g. \"python app.py {{port}}\")" if kit.get("name") == "web" else ""))
+
+
 def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
     """Run one kit check on a folder. Returns the normalised result plus run facts. No tokens."""
     kit = kit or load()
