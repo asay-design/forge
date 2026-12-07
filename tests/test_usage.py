@@ -135,3 +135,33 @@ def test_spend_is_in_dollars_at_each_models_api_price_and_old_budgets_convert(en
     assert L.convert_budget_to_usd() is False
     st = json.loads(env.forge("status", "--json").stdout)
     assert st["usage"]["usd_per_iteration"] == 1.5 and "SPEND" in env.forge("status").stdout
+
+
+def test_a_choice_unlike_the_drafts_assumption_asks_for_a_redraft_which_never_asks_it_again(env):
+    """The draft writes requirements for one option (`assumed`); picking another flags a redraft. The redraft may word
+    the same question again: Forge keeps the user's answer instead of asking twice."""
+    TR = __import__("test_runner")
+    q = {"title": "Where slugs are shown", "kind": "user", "assumed": "A",
+         "options": [{"key": "A", "name": "URL"}, {"key": "B", "name": "title"}]}
+    first = json.loads(json.dumps(TR.DRAFT))
+    first["decisions"].append(q)
+    again = json.loads(json.dumps(TR.DRAFT))
+    again["decisions"].append({**q, "title": "Where the slugs are shown"})  # reworded, same question
+    env.scenario({"rules": [{"match": "Draft one Forge iteration", "structured": again, "result": "d"}]})
+    env.forge("init", "--kit", "web")
+    env.forge("it", "new", "Make slugs")
+    path = os.path.join(env.home, "d1.json")
+    json.dump(first, open(path, "w"))
+    env.forge("it", "draft", "IT-001", "--from-file", path)
+    assert y(env, "decisions", "DEC-002.yaml")["assumed"] == "A"
+    env.forge("decide", "DEC-002", "A", "--why", "as drafted")
+    assert "redraft_for" not in y(env, "iterations", "IT-001.yaml")
+    env.forge("decide", "DEC-002", "B", "--why", "titles read better")
+    assert y(env, "iterations", "IT-001.yaml")["redraft_for"] == ["DEC-002"]
+    import ledger as L
+    assert any(a["kind"] == "redraft" and a["ref"] == "IT-001" for a in L.pending_actions())
+    env.forge("it", "draft", "IT-001")
+    it = y(env, "iterations", "IT-001.yaml")
+    assert "redraft_for" not in it
+    assert it["decisions"] == ["DEC-002", "DEC-003"]  # kept answer + Claude's implementation choice, no duplicate
+    assert not os.path.exists(env.path(".forge", "decisions", "DEC-004.yaml"))

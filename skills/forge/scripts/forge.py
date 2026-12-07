@@ -194,6 +194,7 @@ def cmd_decide(a):
     if a.expires:
         d["expires"] = a.expires
     L.save(d)
+    L.note_decision(d)
     L.ledger_commit(f"{a.id} decided by the user: {a.choice}")
     print(f"{a.id}: {a.choice} (decided by you)")
 

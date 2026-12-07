@@ -438,6 +438,7 @@ def decide(b):
     if b.get("expires"):
         d["expires"] = b["expires"]
     L.save(d)
+    L.note_decision(d)
     L.ledger_commit(f"{b['id']} decided by the user: {b['choice']}")
     return {}
 

@@ -1008,6 +1008,24 @@ def close_issue(xid, reason, by="user"):
     return x
 
 
+def note_decision(d):
+    """After the user decides: if the iteration's requirements and design were drafted for another option, they are
+    out of date until a redraft (which keeps the user's answers). Called by every place that records a decision."""
+    if d.get("kind") != "user" or not d.get("assumed") or not d.get("iteration"):
+        return
+    it = get(d["iteration"], {})
+    if it.get("step") not in ("spec", "design"):
+        return
+    pend = [x for x in it.get("redraft_for") or [] if x != d["id"]]
+    if d.get("status") == "decided" and d.get("chosen") != d["assumed"]:
+        pend.append(d["id"])
+    if pend:
+        it["redraft_for"] = pend
+    else:
+        it.pop("redraft_for", None)
+    save(it)
+
+
 def confirm_issue(xid, by="user"):
     """The user saw it gone in the accepted build."""
     x = get(xid)
@@ -1195,6 +1213,11 @@ def pending_actions():
                 if w.get("reason") not in ("question", "warning"):
                     out.append({"kind": w.get("reason", "run"), "ref": run, "text": w.get("message", "The run is waiting"),
                                 "action": "resume"})
+    for iid, it in entities("iterations").items():
+        if it.get("redraft_for") and it.get("step") in ("spec", "design"):
+            out.append({"kind": "redraft", "ref": iid, "decisions": it["redraft_for"], "action": "redraft",
+                        "text": f"The requirements and design were drafted before you decided {', '.join(it['redraft_for'])} "
+                                f"differently: redraft (your decisions are kept)"})
     for xid, x in entities("issues").items():
         if x.get("status") == "open":
             out.append({"kind": "issue", "ref": xid, "text": x.get("text"), "action": "plan"})

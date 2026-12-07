@@ -32,7 +32,7 @@ Issues this iteration fixes: {{issues}}
 3. **decisions**: every choice with more than one reasonable answer. Each library, framework, data source, protocol or file layout your design names was such a choice: record it. An empty list is almost never right; the user reads these to learn why the product is built the way it is.
    - `kind: user` when the choice changes something observable from outside the product (behaviour, interfaces, required performance, cost, compatibility, anything irreversible), and always for these topics:
 {{user_decisions}}
-     Give 2–4 options with pros and cons and leave `chosen` empty. {{recommend}}
+     Give 2–4 options with pros and cons and leave `chosen` empty. {{recommend}} Your requirements and design must name one option to be concrete: put its key in `assumed` (Forge asks for a redraft if the user picks another).
    - `kind: implementation` when it only changes how the result is reached. Choose one (`chosen`) and give the `rationale` in one sentence; the user can reopen it.
 4. **pipeline**: pick a `template` from the kit:
 {{templates}}

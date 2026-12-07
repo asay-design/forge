@@ -197,6 +197,8 @@ function actionRow(a) {
   if (a.kind === 'warning' || a.kind === 'decision') {
     return row(`${a.ref} · ${a.text}`, h('button', { class: 'btn sm', onclick: () => { UI.decSel = a.ref; location.hash = 'decisions'; } }, 'Decide'));
   }
+  if (a.kind === 'redraft') return row(`${a.ref} · ${a.text}`, jobChip(`draft:${a.ref}`, 'Claude is drafting')
+    || h('button', { class: 'btn sm', onclick: () => api('/api/it/draft', { id: a.ref }, 'Redrafting…') }, 'Redraft'));
   if (a.kind === 'approval') return row(a.text, h('button', { class: 'btn sm', onclick: () => { UI.it = a.ref; location.hash = 'plan'; } }, 'Review'));
   if (a.kind === 'validation') return row(a.text, h('button', { class: 'btn sm', onclick: () => validateDialog(d.iterations[a.ref]) }, 'Try it'));
   if (a.kind === 'budget') {
@@ -287,8 +289,9 @@ function iterationDetail(it) {
     h('div', { class: 'row wrap' }, nextStepFor(it, latestRunOf(it)), jobChip(`draft:${it.id}`, 'Claude is drafting')),
     it.step === 'design' ? h('div', { class: 'card approve' },
       h('div', { class: 'grow' }, openUser.length ? `Decide ${openUser.map((x) => x.id).join(', ')} first.` :
+        (it.redraft_for || []).length ? `You chose differently from what the draft assumed in ${it.redraft_for.join(', ')}: redraft so the requirements and design follow your choices (your decisions are kept).` :
         pipe?.check?.errors?.length ? `The pipeline has problems: ${pipe.check.errors.join('; ')}` : 'Nothing is built before you approve.'),
-      h('button', { class: 'btn', onclick: () => api('/api/it/draft', { id: it.id }, 'Redrafting…') }, 'Redraft'),
+      h('button', { class: 'btn' + ((it.redraft_for || []).length ? ' primary' : ''), onclick: () => api('/api/it/draft', { id: it.id }, 'Redrafting…') }, 'Redraft'),
       h('button', { class: 'btn primary', disabled: !!openUser.length || !!pipe?.check?.errors?.length,
         onclick: () => api('/api/it/approve', { id: it.id, build: true }, 'Approved; the build started') }, 'Approve and build')) : null,
     unanswered ? section(k('q'), 'Questions from the agents', () => qs.map((q) => h('div', { class: 'note2' }, h('b', null, `${q.id} · ${q.agent}: `), q.text,

@@ -5,6 +5,7 @@ context pack Forge builds itself; the user approves; the runner builds; the user
 it; Claude explains what was built. The user can do every step from the board.
 """
 import json
+import re
 import os
 import string
 import subprocess
@@ -183,7 +184,7 @@ DRAFT_SCHEMA = {
             "options": {"type": "array", "items": {"type": "object", "properties": {
                 "key": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"},
                 "pros": {"type": "array", "items": {"type": "string"}}, "cons": {"type": "array", "items": {"type": "string"}}}}},
-            "chosen": {"type": "string"}, "rationale": {"type": "string"}}}},
+            "chosen": {"type": "string"}, "rationale": {"type": "string"}, "assumed": {"type": "string"}}}},
         "pipeline": {"type": "object", "required": ["template"], "properties": {
             "template": {"type": "string"},
             "agents": {"type": "array", "items": {"type": "object", "properties": {
@@ -236,6 +237,17 @@ def draft(iid):
     return apply_draft(iid, data, usage, kit)
 
 
+STOP = {"the", "a", "an", "of", "to", "for", "and", "or", "is", "it", "in", "on", "from", "with", "which", "what", "how",
+        "where", "when", "may", "be", "this", "that", "its", "their"}
+
+
+def same_question(a, b):
+    """Two decision titles that ask the same thing (a redraft often rewords slightly): most meaningful words shared."""
+    words = lambda t: {w for w in re.findall(r"[a-z0-9]+", str(t or "").lower()) if w not in STOP}
+    x, y = words(a), words(b)
+    return bool(x and y) and len(x & y) / len(x | y) >= 0.6
+
+
 def apply_draft(iid, data, usage, kit):
     """Validate a draft and write it into the ledger: requirements, decisions, design, pipeline."""
     it = L.get(iid)
@@ -277,9 +289,16 @@ def apply_draft(iid, data, usage, kit):
                 "version": it["version"], "iteration": iid, "drafted_by": "claude"})
         req_ids.append(rid)
     dec_ids = kept_decs
+    answered = [L.get(x, {}) for x in kept_decs]
+    answered = [x for x in answered if x.get("kind") == "user" and x.get("status") == "decided"]
+    skipped = []
     for d in data.get("decisions") or []:
-        did = L.next_id("dec")
         kind = d.get("kind", "user")
+        same = next((x for x in answered if same_question(d.get("title"), x.get("title"))), None)
+        if kind != "implementation" and same:  # the redraft asked again what the user already decided: keep their answer
+            skipped.append({"title": d.get("title"), "same_as": same["id"]})
+            continue
+        did = L.next_id("dec")
         opts = [{"key": o.get("key") or k, "name": o.get("name", ""), "summary": o.get("summary", ""),
                  "pros": o.get("pros") or [], "cons": o.get("cons") or []}
                 for k, o in zip(string.ascii_uppercase, d.get("options") or [])]
@@ -290,12 +309,15 @@ def apply_draft(iid, data, usage, kit):
             dec.update({"status": "decided", "chosen": d["chosen"], "rationale": d["rationale"], "decided_by": "claude"})
         else:
             dec.update({"kind": "user", "status": "open"})
+            if d.get("assumed") in keys:  # the option the requirements and design were written for
+                dec["assumed"] = d["assumed"]
         L.save(dec)
         dec_ids.append(did)
     pid = f"PIPE-{iid}"
     pipe = build_pipeline(pid, iid, tpl_name, tpl, data.get("pipeline") or {}, req_ids, kit)
     L.dump_yaml(L.p("pipelines", pid + ".yaml"), pipe)
     design = data.get("design") or {}
+    it.pop("redraft_for", None)  # this draft was written knowing the user's answers
     it.update({"title": (data.get("title") or it["title"])[:80], "requirements": req_ids, "decisions": dec_ids,
                "design": {k: design.get(k) for k in ("summary", "approach", "diagram", "files", "tests") if design.get(k)},
                "pipeline": pid, "step": "design"})
@@ -305,7 +327,7 @@ def apply_draft(iid, data, usage, kit):
     import kits
     L.check_pipeline(rep, pid, kits.check_names())
     L.ledger_commit(f"{iid} drafted: {len(req_ids)} requirement(s), {len(dec_ids)} decision(s), pipeline {tpl_name}")
-    return {"iteration": iid, "requirements": req_ids, "decisions": dec_ids, "pipeline": pid,
+    return {"iteration": iid, "requirements": req_ids, "decisions": dec_ids, "pipeline": pid, "skipped": skipped,
             "check": rep.as_dict(), "usage": usage}
 
 
