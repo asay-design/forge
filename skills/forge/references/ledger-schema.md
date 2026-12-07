@@ -36,6 +36,7 @@ Principles: IDs are stable and never reused (deleted items keep theirs); YAML fo
 | `defaults` | `{agent, review, draft, chat}: {model, effort}` |
 | `budget` | `{usd_per_iteration, usd_per_version, max_loops}`: dollars at API list prices (no charge with a subscription); a version's own `budget.usd` overrides `usd_per_version`. Older ledgers in tokens are converted once at the agent model's input price |
 | `chat.cli` | The `claude` command, if not on PATH (`FORGE_CLAUDE_CLI` overrides; the desktop app's bundled CLI is found too) |
+| `try_files` | Files the product reads but git ignores (e.g. a key file), linked from the project folder into Try it and Run folders |
 | `runner` | `{worktrees_dir, usd_block_cap}` (dollars per agent loop); worktrees default to `~/.forge/worktrees/<project_id>/` |
 | `tools` | Overrides for kit tool paths |
 | `peer.recommend` | Whether Claude may say which option it prefers on user decisions |

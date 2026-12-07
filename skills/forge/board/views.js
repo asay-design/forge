@@ -95,7 +95,8 @@ function tryBoxInner(it, big) {
   const t = D().tries?.[it.id]; const pb = pendingBuild(it);
   if (!pb) return null;
   const others = (pb.stacked_on || []);
-  const what = others.length ? h('div', { class: 'small muted' }, `Also contains ${others.join(', ')} (not accepted yet).`) : null;
+  const linked = t?.linked?.length ? ` Linked from your folder: ${t.linked.join(', ')}.` : '';
+  const what = others.length || linked ? h('div', { class: 'small muted' }, others.length ? `Also contains ${others.join(', ')} (not accepted yet).` : '', linked) : null;
   if (t?.alive) return h('div', { class: 'try-box on' },
     h('div', { class: 'row' }, chip('active', 'running'), t.url ? h('a', { class: 'btn sm primary', href: t.url, target: '_blank', rel: 'noopener' }, `Open ${t.url}`) : h('span', null, 'Opened in its app'),
       h('div', { class: 'grow' }), h('button', { class: 'btn sm ghost', onclick: async () => { await api('/api/try/stop', { id: it.id }, 'Stopped'); refreshTryBoxes(it); } }, 'Stop')), what);

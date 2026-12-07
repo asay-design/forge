@@ -280,7 +280,7 @@ def try_alive(t):
 
 
 def try_info(iid, t):
-    return {k: t.get(k) for k in ("port", "url", "worktree", "includes", "started", "run", "argv", "commit")} | {"alive": try_alive(t)}
+    return {k: t.get(k) for k in ("port", "url", "worktree", "includes", "started", "run", "argv", "commit", "linked")} | {"alive": try_alive(t)}
 
 
 def try_start(b):
@@ -313,6 +313,7 @@ def try_start(b):
 
 def launch_try(key, root, log_path, extra):
     """Start the kit's try command in `root` (call with LOCK held) and wait until its URL answers."""
+    extra = {**extra, "linked": L.link_local_files(root)}
     kit = kits.load()
     port = free_port()
     try:

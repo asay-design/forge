@@ -567,7 +567,8 @@ def review(iid):
             "files": {"type": "array", "items": {"type": "string"}}, "decisions": {"type": "array", "items": {"type": "string"}},
             "doc": {"type": "string"}}}},
         "edges": {"type": "array", "items": {"type": "object", "properties": {
-            "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}}}}}
+            "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}}},
+        "groups": {"type": "object", "additionalProperties": {"type": "string"}}}}
     d = (L.config().get("defaults") or {}).get("review") or {"model": "haiku", "effort": "low"}
     data, usage, _ = runner.claude_once(prompt, d.get("model", "haiku"), d.get("effort", "low"), schema=schema)
     return apply_review(iid, data, usage)
@@ -591,6 +592,9 @@ def apply_review(iid, data, usage):
         blocks[bid] = cur
         with open(L.p("docs", f"{bid}.md"), "w", encoding="utf-8") as fh:
             fh.write(b["doc"].strip() + "\n")
+    for bid, g in (data.get("groups") or {}).items():  # areas for blocks documented before areas existed
+        if bid in blocks and not blocks[bid].get("group") and str(g).strip():
+            blocks[bid]["group"] = str(g)[:30]
     edges = {(e["from"], e["to"]): e for e in idx.get("edges") or []}
     for e in data.get("edges") or []:
         if e.get("from") in blocks and e.get("to") in blocks:
@@ -673,7 +677,8 @@ def cmd_it(a):
         answer(a.id, a.question, a.text)
         print(f"{a.question} answered; resume with `forge.py run exec --resume {a.id}`")
     elif a.sub == "validate":
-        res = validate(a.id, ok=a.ok, issue=a.issue, note=a.note, merge=not a.no_merge, gone=a.gone)
+        res = validate(a.id, ok=a.ok, issue=a.issue, note=a.note, merge=not a.no_merge, gone=a.gone,
+                       manual=a.checked if a.checked is not None else None)
         if res.get("issue"):
             print(f"{res['issue']} recorded; plan a fix with `forge.py it new \"…\" --fix {res['issue']}`")
         else:
@@ -740,6 +745,7 @@ def register(sub):
     s.add_argument("--note")
     s.add_argument("--no-merge", action="store_true", help="accept without merging into the product branch")
     s.add_argument("--gone", action="append", help="ISS-NNN you saw gone in the running build (else it stays unconfirmed)")
+    s.add_argument("--checked", action="append", help="a manual criterion (REQ-NNN.x) you checked by hand in the running build")
     s.set_defaults(fn=cmd_it)
     s = i.add_parser("review", help="Claude explains the build and updates How it works")
     s.add_argument("id")

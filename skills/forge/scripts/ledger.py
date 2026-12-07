@@ -235,6 +235,21 @@ def product_head():
     return git("rev-parse", "HEAD")
 
 
+def link_local_files(root):
+    """Files the product reads but git ignores (forge.yaml -> try_files, e.g. map-key.txt): linked from the project
+    folder into a Try it or Run folder, so a build is tried as the user runs it. Never copied, never committed."""
+    out = []
+    for rel in config().get("try_files") or []:
+        src = os.path.abspath(rel)
+        dst = os.path.join(root, rel)
+        if not os.path.exists(src) or os.path.lexists(dst) or not src.startswith(os.path.abspath(".") + os.sep):
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.symlink(src, dst)
+        out.append(rel)
+    return out
+
+
 def version_commit(vid):
     """The product as a version left it: the commit recorded when it closed, or what is accepted now for the open one."""
     v = get(vid)

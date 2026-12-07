@@ -83,3 +83,18 @@ def test_try_it_values_live_outside_the_repositories_and_never_come_back(env):
         raise AssertionError("accepted a bad name")
     except L.ForgeError:
         pass
+
+
+def test_ignored_local_files_are_linked_into_try_folders(env, tmp_path):
+    import ledger as L
+    setup(env)
+    cfg = y(env, "forge.yaml")
+    cfg["try_files"] = ["map-key.txt", "../outside.txt", "missing.txt"]
+    yaml.safe_dump(cfg, open(env.path(".forge", "forge.yaml"), "w"))
+    open(env.path("map-key.txt"), "w").write("k\n")
+    open(os.path.join(os.path.dirname(env.root), "outside.txt"), "w").write("no")
+    root = tmp_path / "try"
+    root.mkdir()
+    assert L.link_local_files(str(root)) == ["map-key.txt"]  # outside the project or missing: not linked
+    assert os.path.islink(root / "map-key.txt") and (root / "map-key.txt").read_text() == "k\n"
+    assert L.link_local_files(str(root)) == []  # already there
