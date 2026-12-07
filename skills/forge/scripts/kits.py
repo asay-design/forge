@@ -154,9 +154,11 @@ def tool(name, kit, root):
             if hits and os.access(hits[0], os.X_OK):
                 return hits[0]
         elif "/" in c:
-            path = os.path.join(root, c)
-            if os.path.exists(path):
-                return os.path.abspath(path)
+            # an agent's worktree has no untracked environment (.venv): fall back to the project folder's
+            for base in (root, os.path.dirname(os.path.abspath(L.F))):
+                path = os.path.join(base, c)
+                if os.path.exists(path):
+                    return os.path.abspath(path)
         else:
             w = shutil.which(c)
             if w:
@@ -199,7 +201,10 @@ def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
     root = os.path.abspath(root)
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
-    ctx = {"root": root, "out": out_dir, "kit": kit["dir"], "python": sys.executable, "lib": os.path.join(os.path.dirname(kit["dir"]), LIB)}
+    declared = "python" in (kit.get("tools") or {}) or "python" in ((L.config().get("tools") or {}))
+    ctx = {"root": root, "out": out_dir, "kit": kit["dir"], "lib": os.path.join(os.path.dirname(kit["dir"]), LIB),
+           # the project's Python when the kit names one (web: its .venv), else the one running Forge
+           "python": (tool("python", kit, root) if declared else None) or sys.executable}
     settings_file = os.path.join(out_dir, "settings.json")
     with open(settings_file, "w", encoding="utf-8") as fh:
         json.dump(kit["settings"], fh)

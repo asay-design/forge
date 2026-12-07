@@ -177,10 +177,11 @@ def test_question_waits_then_resumes(env):
 def test_budget_pauses_before_a_block(env):
     env.scenario({"rules": [
         {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report(),
-         "usage": {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 10000,
+         "usage": {"input_tokens": 1000, "output_tokens": 4000, "cache_read_input_tokens": 300000,
                    "cache_creation_input_tokens": 1000}},
         {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
     ]})
+    # cost-weighted: 1000 + 5×4000 + 0.1×300000 + 1.25×1000 = 52k; the builder's 60k estimate crosses 70k
     setup(env, budget={"per_iteration": 70000})
     r = env.forge("run", "exec", "IT-001")
     assert "waiting" in r.stdout
@@ -193,6 +194,25 @@ def test_budget_pauses_before_a_block(env):
     cfg["budget"]["per_iteration"] = 500000
     yaml.safe_dump(cfg, open(env.path(".forge", "forge.yaml"), "w"))
     assert "pass" in env.forge("run", "exec", "--resume", "RUN-0001").stdout
+
+
+def test_resume_rechecks_before_looping_again(env):
+    """A stop between loops (budget) is often used to fix the environment: on resume the checks run again first."""
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": WRONG}, "result": report(),
+         "usage": {"input_tokens": 50000, "output_tokens": 10}},
+    ]})
+    setup(env, budget={"per_iteration": 100000})
+    assert "waiting" in env.forge("run", "exec", "IT-001").stdout
+    import glob
+    wt = glob.glob(os.path.join(env.env["FORGE_HOME"], "worktrees", "*", "RUN-0001", "AG-2"))[0]
+    open(os.path.join(wt, "src", "slug.py"), "w").write(RIGHT)
+    r = env.forge("run", "exec", "--resume", "RUN-0001")
+    assert "pass" in r.stdout, r.stdout + r.stderr
+    ev = events(env)
+    assert [e["loop"] for e in ev if e["kind"] == "agent_started" and e["agent"] == "AG-2"] == [1]
+    assert any(e["kind"] == "agent_done" and e["agent"] == "AG-2" and e.get("note") for e in ev)
 
 
 def test_resume_after_a_crash_reruns_the_interrupted_loop(env):

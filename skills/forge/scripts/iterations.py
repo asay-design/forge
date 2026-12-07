@@ -53,7 +53,26 @@ def fmt_checks(kit, checks):
         for n in c.get("run") or []:
             spec = (kit.get("checks") or {}).get(n) or {}
             out.append(f"- {c['id']} {c.get('name')}: `{n}`: {spec.get('description', '')}")
+            cmd = check_command(kit, spec)
+            if cmd:
+                out.append(f"  To run it yourself: `{cmd}`")
     return "\n".join(out) or "- (none)"
+
+
+def check_command(kit, spec):
+    """The check's command line as an agent can type it in its worktree (no report files)."""
+    import kits
+    argv = [a for a in spec.get("command") or [] if "{out}" not in str(a)]
+    try:
+        return " ".join(kits.expand(argv, {"root": ".", "kit": "<kit>"}, kit, ".")) if argv else ""
+    except ForgeError:
+        return ""
+
+
+def agent_tools(kit):
+    """Absolute paths of the kit's tools, so agents may run them from a worktree that lacks the environment."""
+    import kits
+    return [t for t in (kits.tool(n, kit, ".") for n in (kit.get("tools") or {})) if t and os.path.isabs(t)]
 
 
 def project_brief(kit):
@@ -369,7 +388,7 @@ def validate(iid, ok=False, issue=None, note=None, merge=True):
 
 
 def merge_into_product(it, meta):
-    dirty = [x for x in (L.git("status", "--porcelain") or "").splitlines() if x.strip()]
+    dirty = [x for x in (L.git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if x.strip()]
     if dirty:
         raise ForgeError("the product folder has uncommitted changes; commit or stash them before accepting")
     branch = meta["integration"]["branch"]

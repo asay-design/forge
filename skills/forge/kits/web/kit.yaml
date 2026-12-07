@@ -1,5 +1,5 @@
 name: web
-version: "1.0"
+version: "1.1"
 area: web development
 description: Web apps tested with pytest (and Playwright for the browser). Results come from JUnit XML.
 tools:
@@ -9,7 +9,7 @@ settings:
   serve: ""                  # how to start the app for validation, e.g. ".venv/bin/uvicorn src.server.main:app"
 test_rules:
   - Import the code under test inside each test function, so a missing module fails each test on its own instead of the whole file.
-agent_commands: [python, python3, .venv/bin/python, pytest, ls, cat, git diff, git status]
+agent_commands: [python, python3, .venv/bin/python, pytest, ls, cat, mkdir, curl, git diff, git status]   # curl: libraries and data the design stores locally
 ignore: ["node_modules/**", ".venv/**", "venv/**", "dist/**", "*.egg-info/**"]   # generated files never committed from an agent's worktree
 checks:
   tests:

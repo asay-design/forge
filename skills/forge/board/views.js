@@ -15,10 +15,10 @@ function viewStatus() {
     actionList(),
     newIterationCard(),
     h('div', { class: 'tiles' },
-      meterTile('This iteration', u.iteration_total, u.per_iteration),
-      meterTile(`Version ${s.label || ''}`, u.version_total, u.per_version),
-      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Cost-weighted (version)'), h('div', { class: 'v' }, tok(u.version_weighted)),
-        h('div', { class: 's' }, 'cache reads at 0.1×, output at 5×')),
+      meterTile('This iteration', u.iteration_weighted, u.per_iteration),
+      meterTile(`Version ${s.label || ''}`, u.version_weighted, u.per_version),
+      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'All tokens (version)'), h('div', { class: 'v' }, tok(u.version_total)),
+        h('div', { class: 's' }, 'budgets count cost-weighted tokens: cache reads at 0.1×, output at 5×')),
       h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Iterations'), h('div', { class: 'v' }, s.iterations),
         h('div', { class: 's' }, Object.entries(s.steps).map(([k, n]) => `${n} ${STEP_LABEL[k] || k}`).join(' · ') || '–'))),
     recentNotes());
@@ -62,7 +62,10 @@ function nextStepFor(it, run) {
       return [h('button', { class: 'btn primary', onclick: () => { UI.it = it.id; location.hash = 'plan'; } }, 'Review the design'),
         h('span', { class: 'muted small' }, 'Read it, decide what is yours to decide, then approve to build.')];
     case 'build':
-      if (!run || run.state === 'fail') return h('button', { class: 'btn primary', onclick: () => api('/api/run/start', { id: it.id }, 'Build started') }, run ? 'Build again' : 'Build');
+      if (run && run.state === 'fail') return [
+        h('button', { class: 'btn primary', title: 'Finished agents keep their work; failed ones try again', onclick: () => api('/api/run/resume', { run: run.id }, 'Continuing') }, 'Continue this run'),
+        h('button', { class: 'btn', onclick: () => api('/api/run/start', { id: it.id }, 'Build started') }, 'Build again from scratch')];
+      if (!run) return h('button', { class: 'btn primary', onclick: () => api('/api/run/start', { id: it.id }, 'Build started') }, 'Build');
       if (run.state === 'waiting' || run.state === 'stopped') return h('button', { class: 'btn primary', onclick: () => api('/api/run/resume', { run: run.id }, 'Resumed') }, 'Resume the build');
       return h('button', { class: 'btn', onclick: () => { UI.it = it.id; location.hash = 'pipeline'; } }, 'Watch it in the pipeline');
     case 'validate':

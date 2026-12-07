@@ -34,7 +34,10 @@ function itPicker(its, it) {
 }
 
 function runControls(it, run) {
-  if (it.step === 'build' && (!run || run.state === 'fail')) return h('button', { class: 'btn primary', onclick: () => api('/api/run/start', { id: it.id }, 'Build started') }, run ? 'Build again' : 'Build');
+  if (it.step === 'build' && run && run.state === 'fail') return [
+    h('button', { class: 'btn primary', title: 'Finished agents keep their work; failed ones try again', onclick: () => api('/api/run/resume', { run: run.id }, 'Continuing') }, 'Continue this run'),
+    h('button', { class: 'btn', onclick: () => api('/api/run/start', { id: it.id }, 'Build started') }, 'Build again from scratch')];
+  if (it.step === 'build' && !run) return h('button', { class: 'btn primary', onclick: () => api('/api/run/start', { id: it.id }, 'Build started') }, 'Build');
   if (run && (run.state === 'waiting' || run.state === 'stopped')) return h('button', { class: 'btn primary', onclick: () => api('/api/run/resume', { run: run.id }, 'Resumed') }, 'Resume');
   return null;
 }

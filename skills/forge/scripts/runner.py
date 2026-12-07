@@ -171,6 +171,10 @@ class Run:
                 st[a]["state"] = "done"
             elif k == "agent_failed":
                 st[a]["state"] = "failed"
+                st[a]["failure"] = e.get("reason")
+            elif k == "agent_retry":
+                st[a]["state"] = "pending"
+                st[a]["feedback"] = e.get("feedback")
             elif k == "agent_question":
                 st[a]["state"] = "blocked"
             elif k == "agent_unblocked":
@@ -185,16 +189,16 @@ class Run:
     def budget_ok(self, role):
         est = int((self.kit.get("estimates") or {}).get(role, 50000))
         b = self.cfg.get("budget") or {}
-        used_it = L.total_tokens(L.iteration_usage(self.it["id"]))
+        used_it = L.weighted_tokens(L.iteration_usage(self.it["id"]))
         if b.get("per_iteration") and used_it + est > b["per_iteration"]:
             return False, f"the next block ({role}, ~{est // 1000}k) would take this iteration over its budget " \
-                          f"({used_it // 1000}k of {b['per_iteration'] // 1000}k)"
+                          f"({used_it // 1000}k of {b['per_iteration'] // 1000}k, cost-weighted)"
         v = L.get(self.it["version"])
         cap = (v.get("budget") or {}).get("max_tokens") or b.get("per_version")
-        used_v = L.total_tokens(L.version_usage(self.it["version"]))
+        used_v = L.weighted_tokens(L.version_usage(self.it["version"]))
         if cap and used_v + est > cap:
             return False, f"the next block (~{est // 1000}k) would take version {v.get('label')} over its budget " \
-                          f"({used_v // 1000}k of {cap // 1000}k)"
+                          f"({used_v // 1000}k of {cap // 1000}k, cost-weighted)"
         return True, ""
 
     # -- worktrees
@@ -296,7 +300,8 @@ class Run:
         if not cli:
             raise ForgeError("no `claude` command found (set FORGE_CLAUDE_CLI or chat.cli)")
         tools = "Read,Edit,Write,Grep,Glob,Bash"
-        allowed = [f"Bash({c}:*)" for c in self.kit.get("agent_commands") or []]
+        import iterations
+        allowed = [f"Bash({c}:*)" for c in list(self.kit.get("agent_commands") or []) + iterations.agent_tools(self.kit)]
         args = cli + ["-p", "--model", model_id(a.get("model", "sonnet")), "--effort", a.get("effort", "medium"),
                       "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--tools", tools,
                       "--permission-mode", "acceptEdits", "--settings", self.guard_settings(aid, path)]
@@ -310,6 +315,7 @@ class Run:
         proc = subprocess.Popen(args, cwd=path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
         proc.stdin.write(prompt)
         proc.stdin.close()
+        per_msg = {}
         live = {}
         final, killed = None, None
         cap = (self.cfg.get("runner") or {}).get("block_token_cap")
@@ -321,13 +327,16 @@ class Run:
                 continue
             if ev.get("type") == "assistant":
                 msg = ev.get("message") or {}
-                live = L.add_usage(live, L.usage_of(msg.get("usage")))
+                per_msg[msg.get("id") or len(per_msg)] = L.usage_of(msg.get("usage"))
+                live = {}
+                for u in per_msg.values():
+                    live = L.add_usage(live, u)
                 for c in msg.get("content") or []:
                     if c.get("type") == "tool_use":
                         self.emit("agent_activity", agent=aid, loop=loop, text=describe_tool(c.get("name"), c.get("input") or {}),
                                   live_tokens=L.total_tokens(live))
-                if cap and L.total_tokens(live) > cap:
-                    killed = f"passed its token cap ({cap // 1000}k)"
+                if cap and L.weighted_tokens(live) > cap:
+                    killed = f"passed its token cap ({cap // 1000}k cost-weighted)"
                     proc.kill()
                     break
             elif ev.get("type") == "result":
@@ -345,6 +354,13 @@ class Run:
         loop = st["loops"] + 1
         session = st["session"]
         feedback = st["feedback"]
+        if feedback and loop > 1:
+            # resuming after a stop: the environment or the tests may have been fixed meanwhile; checks cost 0 tokens
+            verdict, again = self.judge(aid, self.worktree(aid), loop - 1)
+            if verdict is True:
+                self.emit("agent_done", agent=aid, loop=loop - 1, note="passed when re-checked on resume")
+                return "done"
+            feedback = again or feedback
         if loop > max_loops:
             self.emit("agent_failed", agent=aid, reason=f"used its {max_loops} loop(s)")
             return "failed"
@@ -576,6 +592,10 @@ class Run:
         L.dump_yaml(os.path.join(self.dir, "run.yaml"), meta)
         self.emit("runner_resumed" if any(e["kind"] == "agent_started" for e in self.events()) else "runner_started",
                   pid=os.getpid())
+        for aid, s in self.agent_state().items():
+            if s["state"] == "failed":  # resuming is the user's "try again": the agent continues in its own session
+                self.emit("agent_retry", agent=aid, feedback=f"Forge stopped you earlier ({s.get('failure')}). "
+                          "Your work so far is in your worktree; continue from there.")
         threads = {}
         results = {}
         while True:
@@ -745,8 +765,9 @@ def cmd_run(a):
             state = L.run_state(run)
             if state == "running":
                 raise ForgeError(f"{run} is already running")
-            if state in ("pass", "fail"):
-                raise ForgeError(f"{run} already finished ({state})")
+            if state == "pass":
+                raise ForgeError(f"{run} already passed")
+            # a failed run can be resumed: failed agents try again in their own sessions
         else:
             run = start(a.iteration)
         if a.detach:
