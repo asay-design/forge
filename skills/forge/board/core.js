@@ -44,6 +44,7 @@ const UI = {
   version: null,
   depth: store.get('depth', null),       // the viewer's override; null = the profile's level
   it: null,                              // iteration selected in Plan / Pipeline
+  run: null,                             // run shown in Pipeline (null: the iteration's latest)
   block: null,                           // block selected in Pipeline
   docBlock: null, docTag: '',            // How it works
   decSel: null, decFilter: { kind: 'all', status: 'auto', iteration: 'all' },
@@ -133,6 +134,7 @@ function wantedRuns() {
   const it = currentIt();
   const out = [];
   if (it && it.runs && it.runs.length) out.push(it.runs[it.runs.length - 1]);
+  if (UI.run && it?.runs?.includes(UI.run) && !out.includes(UI.run)) out.push(UI.run);
   return out;
 }
 
@@ -393,7 +395,7 @@ function goto(id) {
   else if (d.issues[id]) { UI.issSel = id; UI.issFilter.status = 'all'; location.hash = 'issues'; }
   else if (d.notes[id]) { showNote(id); return; }
   else if (d.knowledge?.[id]) { UI.knSel = id; location.hash = 'knowledge'; }
-  else if (id.startsWith('RUN-')) { const r = d.runs.find((x) => x.id === id); if (r) { UI.it = r.iteration; location.hash = 'pipeline'; } }
+  else if (id.startsWith('RUN-')) { const r = d.runs.find((x) => x.id === id); if (r) { UI.it = r.iteration; UI.version = d.iterations[r.iteration]?.version || UI.version; UI.run = id; UI.block = null; location.hash = 'pipeline'; } }
   render();
 }
 

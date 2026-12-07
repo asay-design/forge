@@ -1229,6 +1229,10 @@ def pending_actions():
                     out.append({"kind": w.get("reason", "run"), "ref": run, "text": w.get("message", "The run is waiting"),
                                 "action": "resume"})
     for iid, it in entities("iterations").items():
+        asked = [get(x, {}) for x in it.get("asked_first") or []]
+        if asked and it.get("step") == "spec" and all(x.get("status") == "decided" for x in asked):
+            out.append({"kind": "draft", "ref": iid, "action": "draft",
+                        "text": f"You answered {', '.join(x['id'] for x in asked)}: Claude can draft {iid} now"})
         if it.get("redraft_for") and it.get("step") in ("spec", "design"):
             out.append({"kind": "redraft", "ref": iid, "decisions": it["redraft_for"], "action": "redraft",
                         "text": f"The requirements and design were drafted before you decided {', '.join(it['redraft_for'])} "

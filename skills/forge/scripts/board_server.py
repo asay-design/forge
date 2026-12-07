@@ -452,6 +452,11 @@ def decide(b):
     L.save(d)
     L.note_decision(d)
     L.ledger_commit(f"{b['id']} decided by the user: {b['choice']}")
+    it = L.get(d.get("iteration") or "", {}) if d.get("iteration") else {}
+    if d["id"] in (it.get("asked_first") or []) and it.get("step") == "spec" \
+            and all(L.get(x, {}).get("status") == "decided" for x in it["asked_first"]):
+        job(f"draft:{it['id']}", "drafting", it["id"], lambda: IT.draft(it["id"]))
+        return {"drafting": it["id"]}
     return {}
 
 

@@ -162,7 +162,7 @@ def draft_context(it, kit):
 
 DRAFT_SCHEMA = {
     "type": "object",
-    "required": ["title", "requirements", "design", "decisions", "pipeline"],
+    "required": ["title"],  # either a full draft, or only ask_first
     "properties": {
         "title": {"type": "string"},
         "requirements": {"type": "array", "items": {"type": "object", "required": ["title", "description", "acceptance"],
@@ -180,6 +180,12 @@ DRAFT_SCHEMA = {
                 "path": {"type": "string"}, "change": {"enum": ["new", "modify", "delete"]}, "note": {"type": "string"}}}},
             "tests": {"type": "array", "items": {"type": "string"}}}},
         "decisions": {"type": "array", "items": {"type": "object", "required": ["title", "kind", "options"], "properties": {
+            "title": {"type": "string"}, "kind": {"enum": ["user", "implementation"]}, "context": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "object", "properties": {
+                "key": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"},
+                "pros": {"type": "array", "items": {"type": "string"}}, "cons": {"type": "array", "items": {"type": "string"}}}}},
+            "chosen": {"type": "string"}, "rationale": {"type": "string"}, "assumed": {"type": "string"}}}},
+        "ask_first": {"type": "array", "items": {"type": "object", "required": ["title", "kind", "options"], "properties": {
             "title": {"type": "string"}, "kind": {"enum": ["user", "implementation"]}, "context": {"type": "string"},
             "options": {"type": "array", "items": {"type": "object", "properties": {
                 "key": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"},
@@ -248,9 +254,41 @@ def same_question(a, b):
     return bool(x and y) and len(x & y) / len(x | y) >= 0.6
 
 
+def ask_first(it, data, usage):
+    """The drafter found a choice whose answer reshapes the whole draft (one fixed thing or a switcher between several):
+    record it as an open user decision and draft after the answer, instead of drafting for a guess and redrafting.
+    Returns None when there is nothing new to ask (a full draft is then required)."""
+    answered = [L.get(x, {}) for x in it.get("decisions") or []]
+    answered = [x for x in answered if x.get("kind") == "user" and x.get("status") == "decided"]
+    asks = [d for d in data.get("ask_first") or [] if len(d.get("options") or []) >= 2
+            and not any(same_question(d.get("title"), x.get("title")) for x in answered)][:2]
+    if not asks or data.get("requirements"):
+        return None
+    ids = []
+    for d in asks:
+        did = L.next_id("dec")
+        opts = [{"key": o.get("key") or k, "name": o.get("name", ""), "summary": o.get("summary", ""),
+                 "pros": o.get("pros") or [], "cons": o.get("cons") or []}
+                for k, o in zip(string.ascii_uppercase, d.get("options") or [])]
+        L.save({"id": did, "title": d["title"][:80], "kind": "user", "status": "open", "pivotal": True,
+                "version": it["version"], "iteration": it["id"], "context": d.get("context", ""), "options": opts,
+                "date": L.today()})
+        ids.append(did)
+    keep = [x for x in it.get("decisions") or [] if L.get(x, {}).get("status") != "superseded"]
+    it.update({"decisions": keep + ids, "asked_first": ids, "step": "spec"})
+    it.setdefault("tokens", {})["draft"] = L.add_usage((it.get("tokens") or {}).get("draft"), usage)
+    L.save(it)
+    L.ledger_commit(f"{it['id']} asks {', '.join(ids)} before drafting")
+    return {"iteration": it["id"], "asked_first": ids, "requirements": [], "decisions": ids, "pipeline": None,
+            "skipped": [], "check": {"errors": [], "warnings": []}, "usage": usage}
+
+
 def apply_draft(iid, data, usage, kit):
     """Validate a draft and write it into the ledger: requirements, decisions, design, pipeline."""
     it = L.get(iid)
+    asked = ask_first(it, data, usage)
+    if asked:
+        return asked
     problems = []
     if not data.get("requirements"):
         problems.append("no requirements")
@@ -318,6 +356,7 @@ def apply_draft(iid, data, usage, kit):
     L.dump_yaml(L.p("pipelines", pid + ".yaml"), pipe)
     design = data.get("design") or {}
     it.pop("redraft_for", None)  # this draft was written knowing the user's answers
+    it.pop("asked_first", None)
     it.update({"title": (data.get("title") or it["title"])[:80], "requirements": req_ids, "decisions": dec_ids,
                "design": {k: design.get(k) for k in ("summary", "approach", "diagram", "files", "tests") if design.get(k)},
                "pipeline": pid, "step": "design"})
@@ -663,6 +702,13 @@ def cmd_it(a):
             res = apply_draft(a.id, data, {}, kits.load())
         else:
             res = draft(a.id)
+        if res.get("asked_first"):
+            for x in res["asked_first"]:
+                d = L.get(x)
+                print(f"{x} · {d['title']}: " + " | ".join(f"{o['key']} {o['name']}" for o in d["options"]))
+            print(f"Claude asks this before drafting, because the answer reshapes the draft. Decide it "
+                  f"(`forge.py decide <id> <option> --why …`), then `forge.py it draft {a.id}` again.")
+            return
         print(f"{a.id} drafted: requirements {', '.join(res['requirements'])} · decisions "
               f"{', '.join(res['decisions']) or 'none'} · {res['pipeline']}")
         for e in res["check"]["errors"]:

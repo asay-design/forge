@@ -197,6 +197,9 @@ def cmd_decide(a):
     L.note_decision(d)
     L.ledger_commit(f"{a.id} decided by the user: {a.choice}")
     print(f"{a.id}: {a.choice} (decided by you)")
+    it = L.get(d.get("iteration") or "", {}) if d.get("iteration") else {}
+    if a.id in (it.get("asked_first") or []) and all(L.get(x, {}).get("status") == "decided" for x in it["asked_first"]):
+        print(f"All of {it['id']}'s first questions are answered: `forge.py it draft {it['id']}`")
 
 
 def cmd_reopen(a):

@@ -602,3 +602,5 @@ button.chip.active { background: var(--accent-wash); color: var(--accent); }
 .shot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .shot-grid a { display: flex; flex-direction: column; gap: 3px; text-decoration: none; }
 .shot-grid img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); }
+
+.run-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; color: var(--ink-2); padding: 8px 12px; background: var(--sunken); border-radius: 8px; }

@@ -24,6 +24,13 @@ How it works today (documented blocks):
 Issues this iteration fixes: {{issues}}
 
 {{kept}}
+**Ask first when it pays.** If the description leaves open a choice whose answer would reshape most of the draft
+(the requirements, the design and the further decisions; for example one fixed thing versus a control to switch between
+several, or which of two very different approaches), do not draft for a guess: return only `title` and `ask_first`
+with that choice (at most two, `kind: user`, 2–4 options with pros and cons), and leave everything else empty. The user
+answers and you draft again with the answer above. Never ask first what you can draft around, nor what the user has
+already decided.
+
 
 ## Draft
 

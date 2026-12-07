@@ -56,7 +56,13 @@ function latestRunOf(it) {
 function nextStepFor(it, run) {
   const kit = D().kit;
   switch (it.step) {
-    case 'spec':
+    case 'spec': {
+      const asked = (it.asked_first || []).map((x) => D().decisions[x]).filter(Boolean);
+      const open = asked.filter((x) => x.status === 'open');
+      if (open.length && !jobOf(`draft:${it.id}`)) return [h('span', { class: 'chip warn' }, `Claude asks first: ${open.map((x) => x.id).join(', ')}`),
+        h('button', { class: 'btn primary', onclick: () => { UI.decSel = open[0].id; location.hash = 'decisions'; } }, 'Answer'),
+        hint('This answer reshapes the whole draft, so Claude asks it before drafting instead of guessing and redrafting. Answering starts the draft.')];
+    }
       return [jobChip(`draft:${it.id}`, 'Claude is drafting') || h('button', { class: 'btn primary', onclick: () => api('/api/it/draft', { id: it.id }, 'Drafting…') }, 'Draft with Claude'),
         hint('Claude writes the requirement, the design, the decisions and the pipeline for you to review.')];
     case 'design':
@@ -214,6 +220,8 @@ function actionRow(a) {
   if (a.kind === 'warning' || a.kind === 'decision') {
     return row(`${a.ref} · ${a.text}`, h('button', { class: 'btn sm', onclick: () => { UI.decSel = a.ref; location.hash = 'decisions'; } }, 'Decide'));
   }
+  if (a.kind === 'draft') return row(`${a.ref} · ${a.text}`, jobChip(`draft:${a.ref}`, 'Claude is drafting')
+    || h('button', { class: 'btn sm', onclick: () => api('/api/it/draft', { id: a.ref }, 'Drafting…') }, 'Draft'));
   if (a.kind === 'redraft') return row(`${a.ref} · ${a.text}`, jobChip(`draft:${a.ref}`, 'Claude is drafting')
     || h('button', { class: 'btn sm', onclick: () => api('/api/it/draft', { id: a.ref }, 'Redrafting…') }, 'Redraft'));
   if (a.kind === 'approval') return row(a.text, h('button', { class: 'btn sm', onclick: () => { UI.it = a.ref; location.hash = 'plan'; } }, 'Review'));
@@ -322,8 +330,9 @@ function iterationDetail(it) {
       actions: askBtn(it.id, 'Ask') }) : null,
     decs.length ? section(k('decs'), 'Decisions', () => decisionTable(decs, true), { open: planning && decs.some((x) => x.status === 'open'),
       badge: decs.some((x) => x.status === 'open') ? chip('warn', `${decs.filter((x) => x.status === 'open').length} to decide`) : decs.length }) : null,
-    pipe && deep('intermediate') ? section(k('pipe'), `Pipeline · ${pipe.doc.template}`, () => pipelineSummary(it, pipe), { open: false,
-      actions: h('button', { class: 'btn sm ghost', onclick: () => { UI.it = it.id; location.hash = 'pipeline'; } }, 'Open') }) : null,
+    pipe && deep('intermediate') ? section(k('pipe'), `Pipeline · ${pipe.doc.template}`, () => [pipelineSummary(it, pipe), runsOf(it)], { open: false,
+      badge: (it.runs || []).length ? `${it.runs.length} run(s)` : null,
+      actions: h('button', { class: 'btn sm ghost', onclick: () => { UI.it = it.id; UI.run = null; location.hash = 'pipeline'; } }, 'Open') }) : null,
     it.explanation ? section(k('built'), 'How it was built', () => [md(it.explanation),
       (it.deviations || []).length ? h('div', null, h('div', { class: 'subhead' }, 'Where it departs from the design'), h('ul', null, it.deviations.map((x) => h('li', null, x)))) : null],
     { open: false, peek: (it.explanation.replace(/[*#`]/g, '').split('\n').find((l) => l.trim()) || '').slice(0, 90), badge: (it.deviations || []).length ? `${it.deviations.length} departure(s)` : null }) : null,
@@ -485,6 +494,15 @@ function pipelineSummary(it, pipe) {
         h('td', { class: 'small' }, (c.criteria || []).join(' ')), h('td', { class: 'small muted' }, 'judges ' + c.feeds))))),
     pipe.check.warnings.length ? h('div', { class: 'small warn-ink' }, pipe.check.warnings.join(' · ')) : null);
 }
+function runsOf(it) {
+  const runs = (it.runs || []).map((x) => D().runs.find((r) => r.id === x)).filter(Boolean);
+  if (!runs.length) return null;
+  return h('div', null, h('div', { class: 'subhead' }, 'Runs · each opens the pipeline as it ran'),
+    runs.slice().reverse().map((r) => h('div', { class: 'iss-row click', onclick: () => goto(r.id) }, h('span', { class: 'mono small' }, r.id),
+      h('span', { class: 'grow small muted' }, r.started ? new Date(r.started).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''),
+      chip(RUN_STATE[r.state] || 'idle', r.state === 'pass' ? 'tests pass' : r.state))));
+}
+
 function estimateFor(doc) {
   const est = D().kit?.estimates || {};
   const e = { tests: 40000, build: 60000, review: 8000, ...(D().config.kit?.estimates || {}) };
@@ -555,6 +573,7 @@ function decisionDetail(x) {
   h('td', { class: 'small' }, (o.cons || []).length ? h('ul', null, o.cons.map((p) => h('li', null, '− ' + p))) : null)))));
   return h('div', { class: 'col gap' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, `${x.id} · ${x.title}`), askBtn(x.id)),
+    x.pivotal && x.status === 'open' ? h('div', { class: 'warn-box small' }, 'Claude asks this before drafting: the answer reshapes the requirements, the design and the other decisions. Deciding it starts the draft.') : null,
     h('div', { class: 'row wrap small muted' }, chip(x.kind === 'user' ? 'active' : x.kind === 'warning' ? 'warn' : 'idle', KIND_LABEL[x.kind]),
       x.iteration ? h('span', null, 'from ', x.iteration) : null, x.version ? h('span', null, ' · ', x.version) : null, x.date ? h('span', null, ' · ' + x.date) : null),
     x.context ? h('div', { class: 'ink2' }, x.context) : null,
@@ -572,7 +591,7 @@ function decisionDetail(x) {
       } }, 'No longer applies'), h('div', { class: 'grow muted small' }, 'Pick an option above, then say why.'),
         h('button', { class: 'btn primary', onclick: () => {
           const w = (UI.drafts[key] || '').trim(); if (!pick) return toast('Pick an option first', true); if (!w) return toast('Say why', true);
-          api('/api/decide', { id: x.id, choice: pick, why: w, expires: exp?.value || undefined }, 'Decided').then((r) => { if (r) delete UI.drafts[key]; }); } }, 'Decide'))) : null,
+          api('/api/decide', { id: x.id, choice: pick, why: w, expires: exp?.value || undefined }, (r) => r.drafting ? `Decided; Claude is drafting ${r.drafting}` : 'Decided').then((r) => { if (r) delete UI.drafts[key]; }); } }, 'Decide'))) : null,
     x.status === 'decided' ? h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn sm', onclick: () => {
       const why2 = h('input', { class: 'input', placeholder: 'Why reopen it' });
       modal(`Reopen ${x.id}?`, [h('p', null, 'It becomes yours to decide; the current choice is kept in its history.'), why2],

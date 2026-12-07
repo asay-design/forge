@@ -14,6 +14,7 @@ One feature, five steps. Each step leaves something in the ledger; nothing moves
   - the design: summary, approach, a diagram (nodes and edges), files, planned test names;
   - decisions: `user` ones open, `implementation` ones decided with a reason;
   - the pipeline, from one of the kit's templates (`pipelines/PIPE-IT-NNN.yaml`).
+- The draft may **ask first** instead (`ask_first`): when one open choice would reshape the whole draft (one fixed thing or a switcher between several), it returns only that question (at most two, marked `pivotal`). The iteration stays at spec; answering it on the board starts the draft, from the CLI run `it draft` again. Each open user decision records the option the draft `assumed`; another answer flags the iteration for a redraft, and a redraft never asks an answered question again.
 - In a chat session you may help the user read the draft. If they want changes, edit through the board or adjust the YAML, then run `forge.py check PIPE-IT-NNN`. To redraft, run `it draft` again.
 - The user decides open decisions (`forge.py decide DEC-… KEY --why "their words"`). Only record what they said.
 - `forge.py it approve IT-…` (or *Approve and build*): requirements become approved, the step becomes build.
@@ -33,6 +34,8 @@ One feature, five steps. Each step leaves something in the ledger; nothing moves
 - at the end merges all branches into `forge/RUN-NNNN/integration` and moves the iteration to validation.
 
 Resume after an answer, a budget change or a crash: `forge.py run exec --resume IT-…`.
+
+- Each run keeps `pipeline.snapshot.yaml`, the pipeline exactly as it ran. The Pipeline view has a run picker; an older run is shown with its own snapshot, events, reports, prompts and cost, and says when the iteration's pipeline changed after it.
 
 ## 4 · Validation
 

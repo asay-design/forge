@@ -165,3 +165,29 @@ def test_a_choice_unlike_the_drafts_assumption_asks_for_a_redraft_which_never_as
     assert "redraft_for" not in it
     assert it["decisions"] == ["DEC-002", "DEC-003"]  # kept answer + Claude's implementation choice, no duplicate
     assert not os.path.exists(env.path(".forge", "decisions", "DEC-004.yaml"))
+
+
+def test_a_draft_can_ask_the_pivotal_question_first_then_drafts_with_the_answer(env):
+    TR = __import__("test_runner")
+    pivotal = {"title": "One projection or a switcher", "kind": "user",
+               "options": [{"key": "fixed", "name": "One fixed projection"}, {"key": "switch", "name": "A dropdown"}]}
+    full = json.loads(json.dumps(TR.DRAFT))
+    full["decisions"].append({**pivotal, "title": "One projection or a switcher between several"})  # asked again, reworded
+    env.forge("init", "--kit", "web")
+    env.forge("it", "new", "Change the projection")
+    env.scenario({"rules": [{"match": "Draft one Forge iteration", "structured": {"title": "Projection", "ask_first": [pivotal]}, "result": "d"}]})
+    out = env.forge("it", "draft", "IT-001").stdout
+    assert "asks this before drafting" in out
+    it = y(env, "iterations", "IT-001.yaml")
+    assert it["step"] == "spec" and it["asked_first"] == ["DEC-001"] and it["requirements"] == []
+    assert y(env, "decisions", "DEC-001.yaml")["pivotal"] is True
+    assert "draft it now" not in json.dumps(json.loads(env.forge("status", "--json").stdout)["actions"])
+    assert "answered: `forge.py it draft IT-001`" in env.forge("decide", "DEC-001", "switch", "--why", "compare them").stdout
+    assert any(a["kind"] == "draft" for a in json.loads(env.forge("status", "--json").stdout)["actions"])
+    env.scenario({"rules": [{"match": "Draft one Forge iteration", "structured": full, "result": "d"}]})
+    env.forge("it", "draft", "IT-001")
+    assert "One projection or a switcher: A dropdown" in env.calls()[-1]["prompt"]  # the answer goes into the draft
+    it = y(env, "iterations", "IT-001.yaml")
+    assert it["step"] == "design" and "asked_first" not in it
+    assert it["decisions"][0] == "DEC-001" and len(it["decisions"]) == 2  # no second copy of the question
+    assert env.forge("check").returncode == 0

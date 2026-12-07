@@ -195,3 +195,26 @@ def test_run_any_version_from_its_own_checkout(board, env):
     assert "only-in-v1.txt" in urllib.request.urlopen(r["url"], timeout=10).read().decode()
     assert board.req("GET", "/api/state")[1]["tries"]["V-01"]["alive"]
     assert board.req("POST", "/api/try/stop", {"id": "V-01"})[0] == 200
+
+
+def test_answering_the_question_asked_first_starts_the_draft(board, env):
+    pivotal = {"title": "Fixed or switcher", "kind": "user", "options": [{"key": "a", "name": "fixed"}, {"key": "b", "name": "switcher"}]}
+    env.scenario({"rules": [{"match": "Draft one Forge iteration", "structured": {"title": "P", "ask_first": [pivotal]}, "result": "d"}]})
+    code, r = board.req("POST", "/api/it/new", {"description": "Change the projection"})
+    st = board.wait_jobs()
+    it = st["iterations"][r["id"]]
+    assert it["step"] == "spec" and len(it["asked_first"]) == 1
+    env.scenario({"rules": [{"match": "Draft one Forge iteration", "structured": DRAFT, "result": "d"}]})
+    code, res = board.req("POST", "/api/decide", {"id": it["asked_first"][0], "choice": "b", "why": "compare"})
+    assert code == 200 and res["drafting"] == r["id"]
+    st = board.wait_jobs()
+    assert st["iterations"][r["id"]]["step"] == "design"
+
+
+def test_a_run_keeps_the_pipeline_it_ran_with(board, env):
+    code, r = board.req("POST", "/api/run/start", {"id": "IT-001"})
+    end = time.time() + 60
+    while time.time() < end and board.req("GET", "/api/state")[1]["iterations"]["IT-001"]["step"] != "validate":
+        time.sleep(0.3)
+    detail = board.req("GET", "/api/run/RUN-0001")[1]
+    assert [a["id"] for a in detail["pipeline"]["agents"]] == ["AG-1", "AG-2"] and detail["meta"]["started"]

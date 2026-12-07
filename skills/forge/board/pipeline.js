@@ -10,26 +10,62 @@ function viewPipeline() {
       h('div', { class: 'empty' }, its.length ? 'Select an iteration with a pipeline.' : 'No iteration has a pipeline yet: it is drafted with the design.'),
       its.length ? itPicker(its, it) : null);
   }
-  const pipe = d.pipelines[it.pipeline]?.doc || {};
-  const run = latestRunOf(it);
+  const runs = (it.runs || []).map((x) => d.runs.find((r) => r.id === x)).filter(Boolean);
+  const latest = latestRunOf(it);
+  const run = (UI.run && runs.find((r) => r.id === UI.run)) || latest;
+  const past = run && latest && run.id !== latest.id;
   const detail = run ? UI.runDetail[run.id] : null;
+  if (run && !detail && !UI.runAsked?.[run.id]) { UI.runAsked = { ...(UI.runAsked || {}), [run.id]: 1 }; refreshRunDetails(true); }
+  // a run is shown with the pipeline it ran with (its snapshot), not the iteration's pipeline as it is now
+  const current = d.pipelines[it.pipeline]?.doc || {};
+  const pipe = detail?.pipeline?.agents ? detail.pipeline : current;
+  const changed = detail?.pipeline?.agents && JSON.stringify(stripPipe(detail.pipeline)) !== JSON.stringify(stripPipe(current));
   const states = blockStates(pipe, detail);
-  const editable = it.step === 'design';
+  const editable = it.step === 'design' && !past;
   if (!UI.block || !states[UI.block]) UI.block = (pipe.agents || [])[0]?.id;
   return h('div', { class: 'col gap' },
-    h('div', { class: 'toolbar' }, h('h1', null, 'Pipeline'), itPicker(its, it), h('div', { class: 'grow' }),
-      run ? h('span', { class: 'row' }, chip(RUN_STATE[run.state] || 'idle', `${run.id} ${run.state}`),
-        run.started ? h('span', { class: 'muted small' }, 'started ', h('span', { 'data-since': run.started }, rel(run.started))) : null) : null,
+    h('div', { class: 'toolbar' }, h('h1', null, 'Pipeline'), itPicker(its, it), runs.length > 1 ? runPicker(runs, run) : null, h('div', { class: 'grow' }),
       hint(editable ? 'This is the plan Claude drafted. You can change any block before approving the design.'
-        : 'Updated live while the build runs. Click a block to see what it is doing.'),
-      runControls(it, run)),
+        : 'Each run keeps the pipeline it ran with: pick a run to see how it was built. The latest run updates live.'),
+      past ? null : runControls(it, run)),
+    run ? runSummary(run, detail, changed) : null,
     h('div', { class: 'dag-wrap' }, dag(pipe, states)),
     UI.block ? blockDetail(it, pipe, UI.block, states, detail, editable, run) : null,
     run && detail ? runLog(detail) : null);
 }
 
+function stripPipe(p) {  // what shapes a run: blocks, models, files, instructions (not ids of the file or comments)
+  return { agents: (p.agents || []).map((a) => [a.id, a.role, a.model, a.effort, a.owns, a.after, a.instructions, a.assignee, a.requirements]),
+    checks: (p.checks || []).map((c) => [c.id, c.kind, c.run, c.feeds, c.criteria, c.model]) };
+}
+
+function runPicker(runs, run) {
+  return h('select', { class: 'input', style: { width: 'auto' }, title: 'Which run', onchange: (e) => { UI.run = e.target.value; UI.block = null; render(); } },
+    runs.slice().reverse().map((r, i) => h('option', { value: r.id, selected: run && r.id === run.id },
+      `${r.id} · ${r.state === 'pass' ? 'tests pass' : r.state}${i === 0 ? ' · latest' : ''}${r.started ? ' · ' + new Date(r.started).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}`)));
+}
+
+// how a run went, from its events: when, how long, what it cost, on which commit, and whether the pipeline changed since
+function runSummary(run, detail, changed) {
+  const ev = detail?.events || [];
+  const m = detail?.meta || {};
+  const t0 = ev[0]?.ts || run.started; const t1 = ev.filter((e) => e.kind === 'run_finished').at(-1)?.ts || m.ended;
+  const mins = t0 && t1 ? Math.max(1, Math.round((new Date(t1) - new Date(t0)) / 60000)) : null;
+  const money = ev.reduce((s, e) => s + (e.usage ? (e.usd ?? costOf(e.usage, e.model || ev.filter((x) => x.kind === 'agent_started' && x.agent === e.agent).at(-1)?.model)) : 0), 0);
+  const tokens = ev.reduce((s, e) => s + totalTok(e.usage), 0);
+  const loops = ev.filter((e) => e.kind === 'agent_started').length;
+  return h('div', { class: 'run-sum' }, chip(RUN_STATE[run.state] || 'idle', `${run.id} · ${run.state === 'pass' ? 'tests pass' : run.state}`),
+    t0 ? h('span', null, new Date(t0).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) : null,
+    mins ? h('span', null, `${mins} min`) : run.state === 'running' ? h('span', null, 'running · ', h('span', { 'data-since': t0 }, rel(t0))) : null,
+    h('span', null, `${loops} agent loop(s)`),
+    h('span', { title: `${tok(tokens)} tokens` }, usd(money)),
+    m.commits?.base ? h('span', { class: 'mono small', title: 'the product commit it was built on' }, 'on ' + String(m.commits.base).slice(0, 7)) : null,
+    (m.stacked_on || []).length ? h('span', null, 'on top of ' + m.stacked_on.join(', ')) : null,
+    changed ? h('span', { class: 'chip idle', title: 'The iteration was redrafted or edited after this run; this is the pipeline as it ran.' }, 'pipeline changed since') : null);
+}
+
 function itPicker(its, it) {
-  return h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => { UI.it = e.target.value; UI.block = null; render(); } },
+  return h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => { UI.it = e.target.value; UI.run = null; UI.block = null; render(); } },
     its.map((x) => h('option', { value: x.id, selected: it && x.id === it.id }, `${x.id} · ${x.title}`)));
 }
 
