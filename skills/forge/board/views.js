@@ -28,20 +28,21 @@ function meterTile(label, used, cap) {
   const pct = cap ? Math.min(100, Math.round(100 * used / cap)) : 0;
   return h('div', { class: 'tile' }, h('div', { class: 'k' }, label + ' · tokens'), h('div', { class: 'v' }, tok(used)),
     h('div', { class: 's' }, cap ? `of ${tok(cap)} budget (${pct}%)` : 'no budget set'),
-    cap ? h('div', { class: 'meter' }, h('div', { class: 'fill' + (pct > 90 ? ' fail' : pct > 70 ? ' warn' : ''), style: { width: pct + '%' } })) : null);
+    cap ? h('div', { class: 'meter' }, h('div', { class: 'fill' + (used > cap ? ' fail' : pct > 75 ? ' warn' : ''), style: { width: pct + '%' } })) : null);
 }
 
-function stepBar(step) {
+function stepBar(step, it) {
   const i = STEPS.indexOf(step);
+  const st = it ? itState(it) : 'you';
   return h('div', { class: 'stepbar' }, STEPS.slice(0, 5).map((x, k) => h('span', {
-    class: k < i || step === 'done' ? 'done' : k === i ? 'now' : '' }, STEP_LABEL[x])));
+    class: k < i || step === 'done' ? 'done' : k === i ? 'now ' + st : '' }, STEP_LABEL[x])));
 }
 
 function iterationCard(it) {
   const run = latestRunOf(it);
   return h('div', { class: 'card' },
-    h('div', { class: 'row wrap' }, h('h2', { class: 'grow' }, `${it.id} · ${it.title}`), chip(STEP_STATE[it.step], STEP_LABEL[it.step])),
-    stepBar(it.step),
+    h('div', { class: 'row wrap' }, h('h2', { class: 'grow' }, `${it.id} · ${it.title}`), stepChip(it)),
+    stepBar(it.step, it),
     h('div', { class: 'row wrap mt' }, nextStepFor(it, run)),
     run ? h('div', { class: 'muted small mt' }, `Last build ${run.id}: `, chip(RUN_STATE[run.state] || 'idle', run.state),
       run.started ? h('span', null, ' started ', h('span', { 'data-since': run.started }, rel(run.started))) : null) : null);
@@ -169,7 +170,7 @@ function viewPlan() {
     h('div', { class: 'list-pane' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Iterations'), h('button', { class: 'btn sm', onclick: () => { location.hash = 'status'; setTimeout(() => $('#main textarea')?.focus(), 50); } }, 'New')),
       its.length ? its.map((x) => h('div', { class: 'li' + (it && x.id === it.id ? ' on' : ''), onclick: () => { UI.it = x.id; render(); } },
-        h('div', { class: 'row' }, h('span', { class: 'mono small' }, x.id), h('div', { class: 'grow' }), chip(STEP_STATE[x.step], STEP_LABEL[x.step])),
+        h('div', { class: 'row' }, h('span', { class: 'mono small' }, x.id), h('div', { class: 'grow' }), stepChip(x)),
         h('div', null, x.title), x.legacy ? h('div', { class: 'muted small' }, 'from Forge v1') : null))
         : h('div', { class: 'empty' }, 'No iterations in this version yet.'),
       issuesList()),
@@ -191,8 +192,8 @@ function iterationDetail(it) {
   const decs = (it.decisions || []).map((x) => d.decisions[x]).filter(Boolean);
   const openUser = decs.filter((x) => x.status === 'open' && x.kind === 'user');
   return h('div', { class: 'col gap' },
-    h('div', { class: 'row wrap' }, h('h1', { class: 'grow' }, `${it.id} · ${it.title}`), chip(STEP_STATE[it.step], STEP_LABEL[it.step]), askBtn(it.id)),
-    stepBar(it.step),
+    h('div', { class: 'row wrap' }, h('h1', { class: 'grow' }, `${it.id} · ${it.title}`), stepChip(it), askBtn(it.id)),
+    stepBar(it.step, it),
     it.description ? h('div', { class: 'quote' }, h('div', { class: 'muted small' }, 'What you asked for'), it.description) : null,
     h('div', { class: 'row wrap' }, nextStepFor(it, latestRunOf(it)), jobChip(`draft:${it.id}`, 'Claude is drafting')),
     (it.requirements || []).map((r) => reqCard(d.requirements[r], editable)),
@@ -482,7 +483,7 @@ function versionCard(v) {
       hasTag ? kv('Ledger tag', h('span', { class: 'mono' }, tag)) : null),
     h('div', { class: 'subhead' }, 'Iterations'),
     its.length ? h('table', { class: 't' }, h('tbody', null, its.map((x) => h('tr', { class: 'click', onclick: () => { UI.it = x.id; UI.version = v.id; location.hash = 'plan'; } },
-      h('td', { class: 'mono' }, x.id), h('td', null, x.title), h('td', null, chip(STEP_STATE[x.step], STEP_LABEL[x.step])))))) : h('div', { class: 'muted' }, 'None.'),
+      h('td', { class: 'mono' }, x.id), h('td', null, x.title), h('td', null, stepChip(x)))))) : h('div', { class: 'muted' }, 'None.'),
     h('div', { class: 'row wrap mt' },
       h('button', { class: 'btn sm', onclick: () => { UI.version = v.id; UI.decFilter = { kind: 'all', status: 'all', iteration: 'all' }; UI.decSel = null; location.hash = 'decisions'; } }, `Decisions of ${v.label}`),
       hasTag ? h('button', { class: 'btn sm', onclick: () => { UI.docTag = tag; location.hash = 'how'; } }, `How it worked in ${v.label}`) : null,
@@ -548,5 +549,5 @@ function legacyRuns() {
   return h('div', { class: 'card' }, h('h2', null, 'History from Forge v1'),
     h('p', { class: 'muted small' }, 'Versions built before the move to iterations. Their runs, requirements and decisions are kept as they were.'),
     h('table', { class: 't' }, h('tbody', null, legacy.map((x) => h('tr', null, h('td', { class: 'mono' }, x.id), h('td', null, x.title),
-      h('td', { class: 'small' }, (x.runs || []).join(', ')), h('td', null, chip(STEP_STATE[x.step], STEP_LABEL[x.step])))))));
+      h('td', { class: 'small' }, (x.runs || []).join(', ')), h('td', null, stepChip(x)))))));
 }

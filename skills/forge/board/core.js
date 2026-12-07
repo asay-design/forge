@@ -151,6 +151,44 @@ const STEP_STATE = { spec: 'idle', design: 'warn', build: 'active', validate: 'w
 const STEP_LABEL = { spec: 'Specification', design: 'Design', build: 'Build', validate: 'Validation', review: 'Technical review', done: 'Done', dropped: 'Dropped' };
 const STEPS = ['spec', 'design', 'build', 'validate', 'review', 'done'];
 const RUN_STATE = { running: 'active', waiting: 'warn', stopped: 'warn', pass: 'pass', fail: 'fail' };
+
+/* One colour rule everywhere: red = an error, yellow = waiting for you, blue = running now, green = done. */
+function itState(it) {
+  if (!it) return 'idle';
+  if (it.step === 'done') return 'done';
+  if (it.step === 'dropped') return 'idle';
+  const d = D();
+  const jobs = Object.entries(d.jobs || {}).filter(([k]) => k.endsWith(':' + it.id));
+  if (jobs.some(([, j]) => j.error)) return 'err';
+  if (jobs.length) return 'run';
+  const run = (d.runs || []).filter((r) => r.iteration === it.id).at(-1);
+  if (it.step === 'build' && run) {
+    if (run.state === 'running') return 'run';
+    if (run.state === 'fail') return 'err';
+  }
+  return 'you';  // spec, design, validate, review, a build not started or waiting: the next move is yours
+}
+const IT_CHIP = { run: 'active', you: 'warn', err: 'fail', done: 'pass', idle: 'idle' };
+function stepChip(it) { return chip(IT_CHIP[itState(it)], STEP_LABEL[it.step] + (itState(it) === 'run' ? ' · running' : '')); }
+
+function navMarks(d) {
+  const its = Object.values(d.iterations).filter((x) => x.version === d.config.current_version);
+  const st = its.map(itState);
+  const runs = d.runs || [];
+  const live = runs.filter((r) => r.state === 'running').length + Object.values(d.jobs || {}).filter((j) => !j.error).length;
+  const errs = d.ledger_check.errors.length + st.filter((x) => x === 'err').length;
+  const waitingRuns = runs.filter((r) => r.state === 'waiting' || r.state === 'stopped').length;
+  const mk = (n, cls, title) => (n ? { n, cls, title } : null);
+  return {
+    status: [mk(errs, 'bad', 'errors'), mk(d.status.actions.length, 'you', 'waiting for you'), mk(live ? '●' : 0, 'run', 'running')],
+    plan: [mk(st.filter((x) => x === 'err').length, 'bad', 'failed'), mk(st.filter((x) => x === 'you').length, 'you', 'iterations waiting for you'),
+      mk(st.filter((x) => x === 'run').length ? '●' : 0, 'run', 'running')],
+    pipeline: [mk(runs.filter((r) => r.state === 'fail' && st[its.findIndex((i) => i.id === r.iteration)] === 'err').length, 'bad', 'failed builds'),
+      mk(waitingRuns, 'you', 'builds waiting for you'), mk(runs.some((r) => r.state === 'running') ? '●' : 0, 'run', 'building now')],
+    decisions: [mk(Object.values(d.decisions).filter((x) => x.status === 'open').length, 'you', 'waiting for your decision')],
+    knowledge: [mk(Object.values(d.knowledge || {}).filter((k) => k.version === d.config.current_version).length, 'soft', 'taught in this version')],
+  };
+}
 const KIND_LABEL = { user: 'yours', implementation: 'implementation', warning: 'warning' };
 
 function rel(ts) {
@@ -229,7 +267,13 @@ function boot() {
     document.querySelector('.modal-back')?.remove();
     goto(a.dataset.goto);
   }, true);
-  document.addEventListener('focusout', () => setTimeout(() => { if (UI.pendingRender && !editing()) render(); }, 0));
+  // A redraw between pressing and releasing a button replaces the button, and the click is lost
+  // (it happened to the chat's Ask while a build was updating the page): hold redraws while a pointer is down.
+  document.addEventListener('pointerdown', () => { S.pressing = true; }, true);
+  const release = () => setTimeout(() => { S.pressing = false; if (UI.pendingRender && !editing()) render(); }, 0);
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
+  document.addEventListener('focusout', () => setTimeout(() => { if (UI.pendingRender && !editing() && !S.pressing) render(); }, 0));
   poll();
   setInterval(poll, 1500);
   setInterval(renderLive, 1000);
@@ -240,6 +284,7 @@ function editing() {
   return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && (a.closest('#main') || a.closest('#chat'));
 }
 function requestRender() {
+  if (S.pressing) { UI.pendingRender = true; return; }
   if (editing() || document.querySelector('.modal-back')) { UI.pendingRender = true; renderTop(); renderNav(); renderChat(true); return; }
   render();
 }
@@ -280,12 +325,11 @@ function renderTop() {
 
 function renderNav() {
   const d = D(); const nav = $('#nav');
-  const counts = { status: d.status.actions.length, decisions: Object.values(d.decisions).filter((x) => x.status === 'open').length,
-    knowledge: Object.values(d.knowledge || {}).filter((k) => k.version === d.config.current_version).length };
+  const marks = navMarks(d);
   setKids(nav, ...VIEWS.map(([id, label, icon]) => h('button', { class: UI.view === id ? 'on' : '', onclick: () => { location.hash = id; } },
-    ic(icon, 'nav-ic'), label, counts[id] ? h('span', { class: 'count' + (id === 'status' ? ' bad' : id === 'knowledge' ? ' soft' : '') }, counts[id]) : null)),
+    ic(icon, 'nav-ic'), label, h('span', { class: 'marks' }, (marks[id] || []).filter(Boolean).map((m) => h('span', { class: 'count ' + m.cls, title: m.title }, m.n))))),
   h('div', { class: 'grow' }),
-  h('div', { class: 'foot' }, 'Ledger ' + (d.ledger_check.errors.length ? `has ${d.ledger_check.errors.length} problem(s)` : 'OK')));
+  h('div', { class: 'foot' + (d.ledger_check.errors.length ? ' bad-ink' : '') }, 'Ledger ' + (d.ledger_check.errors.length ? `has ${d.ledger_check.errors.length} problem(s)` : 'OK')));
 }
 
 function renderLive() {

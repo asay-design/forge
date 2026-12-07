@@ -24,14 +24,16 @@ function renderChat(soft) {
     if (!text) return;
     UI.chatDraft = '';
     if (!cur) { UI.chatPending = true; UI.chatKnown = new Set(open.map((c) => c.id)); }
+    UI.chatSending = { text, consult: cur?.id || null, turns: cur ? cur.turns.length : 0 };  // shown at once, before the answer
     document.activeElement?.blur();
+    renderChat();
     const r = await api('/api/chat/ask', { text, ref: cur ? undefined : ref || undefined, consult: cur?.id });
-    if (!r) { UI.chatDraft = text; UI.chatPending = false; renderChat(); }
+    if (!r) { UI.chatDraft = text; UI.chatPending = false; UI.chatSending = null; renderChat(); }
   };
   // a new consultation appears in the state when its first answer arrives: follow it
   if (!cur && UI.chatPending && !busy) {
     const fresh = open.find((c) => !(UI.chatKnown || new Set()).has(c.id));
-    if (fresh) { UI.chatConsult = fresh.id; UI.chatPending = false; return renderChat(); }
+    if (fresh) { UI.chatConsult = fresh.id; UI.chatPending = false; UI.chatSending = null; return renderChat(); }
   }
   setKids(pane,
     h('div', { class: 'chat-head' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Questions for Claude'),
@@ -50,8 +52,18 @@ function renderChat(soft) {
   linkify(pane);
 }
 
+function sendingBubble(cur) {
+  const x = UI.chatSending;
+  if (!x || (x.consult || null) !== (cur?.id || null)) return null;
+  if (cur && cur.turns.length > x.turns) { UI.chatSending = null; return null; }
+  const job = jobOf(`chat:${cur ? cur.id : 'new'}`);
+  if (job?.error) return [h('div', { class: 'msg user' }, x.text), h('div', { class: 'chip fail wrapchip' }, job.error.slice(0, 200))];
+  return [h('div', { class: 'msg user pending' }, x.text), h('div', { class: 'msg claude pending' }, h('span', { class: 'pulse' }, 'Claude is answering…'))];
+}
+
 function chatMessages() {
   const cur = (D().consultations || []).find((c) => c.id === UI.chatConsult);
+  if (!cur && UI.chatSending && !UI.chatSending.consult) return h('div', { class: 'chat-msgs' }, sendingBubble(null));
   if (!cur) return h('div', { class: 'chat-msgs empty-msgs' }, h('div', { class: 'muted small' },
     'Use the Ask buttons next to requirements, decisions, agents and blocks, or write here: a question, or what you want in the next version.'));
   return h('div', { class: 'chat-msgs' }, cur.turns.map((t, ti) => [h('div', { class: 'msg user' }, t.q), h('div', { class: 'msg claude' }, md(t.a)),
@@ -59,6 +71,7 @@ function chatMessages() {
         t.knowledge.map((k) => h('a', { href: '#', class: 'small', onclick: (e) => { e.preventDefault(); UI.knSel = k; location.hash = 'knowledge'; } },
           `${k} ${D().knowledge?.[k]?.title || ''}`))) : null,
       t.actions?.length ? actionCards(cur, t, ti) : null]),
+    sendingBubble(cur),
     h('div', { class: 'summary-box' }, h('div', { class: 'muted small' }, 'Summary that will be kept'), cur.summary || '–',
       h('div', { class: 'muted small' }, `${tok(totalTok(cur.usage))} tokens so far`)));
 }
