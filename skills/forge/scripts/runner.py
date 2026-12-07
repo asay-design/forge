@@ -210,19 +210,21 @@ class Run:
         return st
 
     # -- budget
-    def budget_ok(self, role):
-        est = int((self.kit.get("estimates") or {}).get(role, 50000))
-        b = self.cfg.get("budget") or {}
-        used_it = L.weighted_tokens(L.iteration_usage(self.it["id"]))
-        if b.get("per_iteration") and used_it + est > b["per_iteration"]:
-            return False, f"the next block ({role}, ~{est // 1000}k) would take this iteration over its budget " \
-                          f"({used_it // 1000}k of {b['per_iteration'] // 1000}k, cost-weighted)"
+    def budget_ok(self, role, model=None):
+        """In dollars at API prices. Kit estimates are cost-weighted tokens (input-equivalent) of the block's model."""
+        est_tok = int((self.kit.get("estimates") or {}).get(role, 50000))
+        est = est_tok * L.price(model or L.role_model("agent", self.cfg), self.cfg)["input"] / 1e6
+        bu = L.budget_usd(self.cfg)
+        used_it = L.iteration_cost(self.it["id"], self.cfg)
+        if bu["per_iteration"] and used_it + est > bu["per_iteration"]:
+            return False, f"the next block ({role}, ~${est:.2f}) would take this iteration over its budget " \
+                          f"(${used_it:.2f} of ${bu['per_iteration']:.2f} at API prices)"
         v = L.get(self.it["version"])
-        cap = (v.get("budget") or {}).get("max_tokens") or b.get("per_version")
-        used_v = L.weighted_tokens(L.version_usage(self.it["version"]))
+        cap = L.version_budget_usd(v, self.cfg)
+        used_v = L.version_cost(self.it["version"], self.cfg)
         if cap and used_v + est > cap:
-            return False, f"the next block (~{est // 1000}k) would take version {v.get('label')} over its budget " \
-                          f"({used_v // 1000}k of {cap // 1000}k, cost-weighted)"
+            return False, f"the next block (~${est:.2f}) would take version {v.get('label')} over its budget " \
+                          f"(${used_v:.2f} of ${cap:.2f} at API prices)"
         return True, ""
 
     # -- worktrees
@@ -344,7 +346,8 @@ class Run:
         per_msg = {}
         live = {}
         final, killed = None, None
-        cap = (self.cfg.get("runner") or {}).get("block_token_cap")
+        cap = L.budget_usd(self.cfg)["block_cap"]  # dollars per loop at API prices
+        model = a.get("model", "sonnet")
         for line in proc.stdout:
             raw.write(line)
             try:
@@ -360,9 +363,9 @@ class Run:
                 for c in msg.get("content") or []:
                     if c.get("type") == "tool_use":
                         self.emit("agent_activity", agent=aid, loop=loop, text=describe_tool(c.get("name"), c.get("input") or {}),
-                                  live_tokens=L.weighted_tokens(live))
-                if cap and L.weighted_tokens(live) > cap:
-                    killed = f"passed its token cap ({cap // 1000}k cost-weighted)"
+                                  live_tokens=L.total_tokens(live), live_usd=L.usd(L.cost_of(live, model, self.cfg)))
+                if cap and L.cost_of(live, model, self.cfg) > cap:
+                    killed = f"passed its cap of ${cap:.2f} per loop (API prices)"
                     proc.kill()
                     break
             elif ev.get("type") == "result":
@@ -392,7 +395,7 @@ class Run:
             self.emit("agent_failed", agent=aid, reason=f"still failing after {max_loops} loop(s)")
             return "failed"
         while True:
-            ok, why = self.budget_ok(a.get("role", "build"))
+            ok, why = self.budget_ok(a.get("role", "build"), a.get("model"))
             if not ok:
                 self.emit("budget_hit", agent=aid, message=why)
                 self.stop_launching = True
@@ -412,7 +415,8 @@ class Run:
                 return "failed"
             report = last_json((final or {}).get("result", "")) if final else {}
             head = self.commit_all(path, f"{a.get('name', aid)}: loop {loop}")
-            self.emit("agent_finished", agent=aid, loop=loop, usage=usage, commit=head,
+            self.emit("agent_finished", agent=aid, loop=loop, usage=usage, model=a.get("model"),
+                      usd=L.usd(L.cost_of(usage, a.get("model"), self.cfg)), commit=head,
                       notes=(report.get("notes") or "")[:300] or None,
                       error=killed or ((final or {}).get("result") if (final or {}).get("is_error") else None)
                       or (f"exit {code}" if code not in (0, None) and not final else None))
@@ -580,7 +584,9 @@ class Run:
             self.emit("check_result", check=c["id"], agent=aid, loop=loop, ok=ok, criteria=crit,
                       failed=[t["id"] for t in bad_tests][:30], missing=missing or None, errors=res.get("errors") or None,
                       metrics=res.get("metrics") or None, warnings=len(res.get("warnings") or []),
-                      new_warnings=len(new_w), usage=res.get("usage"))
+                      new_warnings=len(new_w), usage=res.get("usage"),
+                      model=c.get("model") if res.get("usage") else None,
+                      usd=L.usd(L.cost_of(res["usage"], c.get("model") or L.role_model("review", self.cfg), self.cfg)) if res.get("usage") else None)
             L.dump_yaml(out + ".yaml", {k: v for k, v in res.items() if k != "usage"})
             self.record_warnings(new_w)
             if not ok:

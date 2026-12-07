@@ -25,7 +25,7 @@ One feature, five steps. Each step leaves something in the ledger; nothing moves
 - walks the pipeline: an agent starts when the agents in its `after` are done; independent agents run in parallel;
 - gives each agent its own worktree (outside the product folder), branched from its predecessors' work;
 - launches `claude -p` with the block's model and effort, a prompt from `assets/`, and a PreToolUse hook (`forge.py guard`) that refuses writes outside `owns` (and builders' writes to the test writer's files). It also diffs afterwards and undoes anything that slipped through;
-- records live activity (`agent_activity`) and split token usage, and stops a block over `runner.block_token_cap`;
+- records live activity (`agent_activity`) and split token usage, and stops an agent loop whose cost passes `runner.usd_block_cap` (dollars at API prices);
 - runs the checks that judge each builder: `script` checks run the kit's commands (no tokens) and map `test_REQ_NNN_x_…` names to criteria; `review` checks ask a small model;
 - loops a builder with only what failed, resuming its session;
 - turns every new tool warning into an open `warning` decision (accept with a reason, or fix);

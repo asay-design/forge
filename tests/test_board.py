@@ -74,7 +74,7 @@ def test_state_has_everything_the_views_need(board):
 
 def test_refuses_other_hosts_and_origins(board):
     assert board.req("GET", "/api/state", headers={"Host": "evil.example:80"})[0] == 403
-    code, _ = board.req("POST", "/api/budget", {"per_iteration": 1}, headers={"Origin": "http://evil.example"})
+    code, _ = board.req("POST", "/api/budget", {"usd_per_iteration": 1}, headers={"Origin": "http://evil.example"})
     assert code == 403
 
 
@@ -123,16 +123,16 @@ def test_version_close_and_snapshot(board, env):
 def test_chat_actions_and_knowledge_from_the_board(board, env):
     env.scenario({"rules": [{"match": "The user asks", "structured": {
         "answer": "Done as a plan.", "summary": "s", "knowledge": [{"title": "What a slug is", "topic": "text", "body": "b"}],
-        "actions": [{"type": "set_budget", "params": {"per_iteration": 250000}, "why": "w"}]}, "result": "x"}]})
+        "actions": [{"type": "set_budget", "params": {"usd_per_iteration": 2.5}, "why": "w"}]}, "result": "x"}]})
     assert board.req("POST", "/api/chat/ask", {"text": "Raise the budget"})[0] == 200
     st = board.wait_jobs()
     c = st["consultations"][0]
     assert c["turns"][0]["actions"][0]["status"] == "proposed" and "KN-001" in st["knowledge"]
-    assert st["config"]["budget"]["per_iteration"] != 250000
+    assert st["config"]["budget"]["usd_per_iteration"] != 2.5
     code, r = board.req("POST", "/api/chat/apply", {"consult": c["id"], "turn": 0, "index": 0})
     assert code == 200 and r["status"] == "applied"
     st = board.req("GET", "/api/state")[1]
-    assert st["config"]["budget"]["per_iteration"] == 250000
+    assert st["config"]["budget"]["usd_per_iteration"] == 2.5
     assert board.req("POST", "/api/knowledge/edit", {"id": "KN-001", "body": "edited"})[0] == 200
     assert board.req("POST", "/api/knowledge/delete", {"id": "KN-001"})[0] == 200
     assert "KN-001" not in board.req("GET", "/api/state")[1]["knowledge"]

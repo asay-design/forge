@@ -119,6 +119,7 @@ def build_state():
         "kit": kit_state(), "consultations": chat.open_consultations(), "jobs": dict(JOBS), "tags": tags,
         "pending_builds": L.pending_builds(), "tries": {i: try_info(i, t) for i, t in TRIES.items()},
         "try_env": sorted(L.try_env()),
+        "pricing": {f: L.price(f) for f in L.PRICES},
         "spend": {vid: usage.breakdown(vid) for vid in L.entities("versions")},
         "cli": {"logged_in": cli_status()}, "ledger_check": rep.as_dict(),
         "discussions": {os.path.basename(f)[:-6]: L.read_jsonl(f) for f in glob.glob(L.p("discussions", "*.jsonl"))},
@@ -542,7 +543,7 @@ def chat_action(kind, params):
     if kind == "reopen_decision":
         return reopen({"id": p.get("id"), "reason": p.get("reason") or "reopened from the chat"})
     if kind == "set_budget":
-        return budget({k: v for k, v in p.items() if k in ("per_iteration", "per_version")})
+        return budget({k: v for k, v in p.items() if k in ("usd_per_iteration", "usd_per_version", "usd_block_cap")})
     if kind == "resume_run":
         return run_resume({"run": p.get("run")})
     if kind == "drop_iteration":
@@ -607,10 +608,17 @@ def version_close(b):
 
 
 def budget(b):
+    """Dollars at API prices (usd_per_iteration, usd_per_version, usd_block_cap per loop) and loops per builder."""
+    L.convert_budget_to_usd()
     cfg = L.config()
-    for k in ("per_iteration", "per_version", "max_loops"):
+    num = lambda x: None if x in (None, "") else float(x)
+    for k in ("usd_per_iteration", "usd_per_version"):
         if k in b:
-            cfg.setdefault("budget", {})[k] = int(b[k]) if b[k] not in (None, "") else None
+            cfg.setdefault("budget", {})[k] = num(b[k])
+    if "usd_block_cap" in b:
+        cfg.setdefault("runner", {})["usd_block_cap"] = num(b["usd_block_cap"])
+    if "max_loops" in b and b["max_loops"] not in (None, ""):
+        cfg.setdefault("budget", {})["max_loops"] = int(b["max_loops"])
     L.save_config(cfg)
     L.ledger_commit("Budget changed")
     return {}
@@ -751,6 +759,8 @@ def make_server(port, demo=False):
     global DEMO, PORT
     DEMO, PORT = demo, port
     L.need_ledger()
+    if not demo:
+        L.convert_budget_to_usd()  # older ledgers kept budgets in cost-weighted tokens
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 

@@ -211,7 +211,14 @@ function rel(ts) {
 }
 const clock = (ts) => ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
 const tok = (t) => t == null ? '–' : t >= 1000 ? `${Math.round(t / 1000)}k` : String(t);
-const wTok = (u) => u ? Math.round((u.input || 0) + 5 * (u.output || 0) + 0.1 * (u.cache_read || 0) + 1.25 * (u.cache_write || 0)) : 0;  // cost-weighted, as budgets count
+// Dollars at the API's list prices (the server sends them). With a subscription nothing is charged.
+const priceOf = (model) => { const pr = D()?.pricing || {}; const m = String(model || '').toLowerCase();
+  const fam = Object.keys(pr).find((f) => m.includes(f)) || Object.keys(pr).find((f) => (D().config.models?.[model] || '').includes(f)) || 'sonnet';
+  return pr[fam] || { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 }; };
+const costOf = (u, model) => { if (!u) return 0; const p = priceOf(model);
+  return ((u.input || 0) * p.input + (u.output || 0) * p.output + (u.cache_read || 0) * p.cache_read + (u.cache_write || 0) * p.cache_write) / 1e6; };
+const usd = (x) => x == null ? '–' : x > 0 && x < 0.01 ? '<$0.01' : `$${x >= 100 ? x.toFixed(0) : x.toFixed(2)}`;
+const API_NOTE = 'What these tokens would cost at the API list prices. With your subscription nothing is charged; dollars make models comparable (Opus tokens cost more than Haiku ones).';
 const totalTok = (u) => u ? (u.input || 0) + (u.output || 0) + (u.cache_read || 0) + (u.cache_write || 0) : 0;
 
 function toast(msg, err) {
@@ -419,7 +426,7 @@ function showNote(id) {
   const n = D().notes[id];
   const sum = h('textarea', { class: 'input', rows: 3, value: n.summary });
   modal(`${id} · consultation`, [
-    h('div', { class: 'muted small' }, `${n.date} · about ${n.ref || 'the project'} · ${n.turns || 1} question(s) · ${tok(totalTok(n.usage))} tokens`),
+    h('div', { class: 'muted small' }, `${n.date} · about ${n.ref || 'the project'} · ${n.turns || 1} question(s) · ${usd(costOf(n.usage, n.model))} · ${tok(totalTok(n.usage))} tokens`),
     h('div', null, h('b', null, 'Question: '), n.question),
     h('label', { class: 'field' }, 'Summary kept in the record', sum),
     n.effect && n.effect !== 'none' ? h('div', null, h('b', null, 'Effect: '), n.effect) : null,

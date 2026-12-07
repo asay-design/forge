@@ -110,3 +110,28 @@ def test_dropping_a_fix_reopens_its_issue_which_can_be_closed(env):
     x = y(env, "issues", "ISS-001.yaml")
     assert x["status"] == "wontfix" and x["closed"]["reason"] == "tried the wrong folder"
     assert env.forge("check").returncode == 0
+
+
+def test_spend_is_in_dollars_at_each_models_api_price_and_old_budgets_convert(env):
+    setup(env)
+    import ledger as L
+    u = {"input": 1_000_000, "output": 1_000_000, "cache_read": 1_000_000, "cache_write": 1_000_000}
+    assert round(L.cost_of(u, "sonnet"), 4) == 14.6          # 2 + 10 + 0.10 + 2.5
+    assert round(L.cost_of(u, "claude-opus-5-5"), 4) == 29.2  # 4 + 20 + 0.20 + 5
+    assert round(L.cost_of(u, "haiku"), 4) == 0.735
+    assert L.cost_of(u, "fable") > L.cost_of(u, "opus")
+    cfg = y(env, "forge.yaml")
+    cfg["pricing"] = {"sonnet": {"input": 3.0}}
+    cfg["budget"] = {"per_iteration": 500000, "per_version": 800000, "max_loops": 3}  # an older ledger, in tokens
+    cfg["runner"]["block_token_cap"] = 200000
+    cfg["runner"].pop("usd_block_cap", None)
+    yaml.safe_dump(cfg, open(env.path(".forge", "forge.yaml"), "w"))
+    assert L.price("sonnet")["input"] == 3.0 and L.price("sonnet")["output"] == 10.0
+    assert L.budget_usd() == {"per_iteration": 1.5, "per_version": 2.4, "block_cap": 0.6}  # tokens × agent input price
+    assert L.convert_budget_to_usd() is True
+    cfg = y(env, "forge.yaml")
+    assert cfg["budget"] == {"max_loops": 3, "usd_per_iteration": 1.5, "usd_per_version": 2.4}
+    assert cfg["runner"]["usd_block_cap"] == 0.6 and "block_token_cap" not in cfg["runner"]
+    assert L.convert_budget_to_usd() is False
+    st = json.loads(env.forge("status", "--json").stdout)
+    assert st["usage"]["usd_per_iteration"] == 1.5 and "SPEND" in env.forge("status").stdout

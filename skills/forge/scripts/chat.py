@@ -52,7 +52,7 @@ Return JSON with:
     while its iteration is at spec or design; give the whole new criteria list.
   - reopen_decision {{id, reason}}: puts a decision back to open so the user can choose again.
   - withdraw_decision {{id, reason}}: a decision that no longer applies (kept in the record, no longer pending).
-  - set_budget {{per_iteration, per_version}}: cost-weighted tokens.
+  - set_budget {{usd_per_iteration, usd_per_version, usd_block_cap}}: dollars at API prices (no charge with a subscription).
   - resume_run {{run}}: continue a build that stopped or failed.
   - drop_iteration {{id, reason}}.
   Each action has type, params, and why (one line). Never name these types to the user: when a change
@@ -414,7 +414,7 @@ def describe_action(a):
             "edit_requirement": lambda: f"Edit {p.get('id')}",
             "reopen_decision": lambda: f"Reopen {p.get('id')}",
             "withdraw_decision": lambda: f"Withdraw {p.get('id')}",
-            "set_budget": lambda: "Budget: " + ", ".join(f"{k} {v}" for k, v in p.items()),
+            "set_budget": lambda: "Budget: " + ", ".join(f"{k.replace('usd_', '').replace('_', ' ')} ${v}" for k, v in p.items()),
             "resume_run": lambda: f"Continue {p.get('run')}",
             "drop_iteration": lambda: f"Drop {p.get('id')}"}.get(a.get("type"), lambda: a.get("type"))()
 

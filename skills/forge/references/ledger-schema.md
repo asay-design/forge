@@ -34,9 +34,9 @@ Principles: IDs are stable and never reused (deleted items keep theirs); YAML fo
 | `current_version` | `V-NN` |
 | `kit` | `{name, version, sha, area, settings}`: the pinned kit and the project's settings for it |
 | `defaults` | `{agent, review, draft, chat}: {model, effort}` |
-| `budget` | `{per_iteration, per_version, max_loops}` (raw tokens; a version's own `budget.max_tokens` overrides `per_version`) |
+| `budget` | `{usd_per_iteration, usd_per_version, max_loops}`: dollars at API list prices (no charge with a subscription); a version's own `budget.usd` overrides `usd_per_version`. Older ledgers in tokens are converted once at the agent model's input price |
 | `chat.cli` | The `claude` command, if not on PATH (`FORGE_CLAUDE_CLI` overrides; the desktop app's bundled CLI is found too) |
-| `runner` | `{worktrees_dir, block_token_cap}`; worktrees default to `~/.forge/worktrees/<project_id>/` |
+| `runner` | `{worktrees_dir, usd_block_cap}` (dollars per agent loop); worktrees default to `~/.forge/worktrees/<project_id>/` |
 | `tools` | Overrides for kit tool paths |
 | `peer.recommend` | Whether Claude may say which option it prefers on user decisions |
 | `models` | Alias → model id |
@@ -152,7 +152,7 @@ checks:
 
 ## Tokens
 
-Usage is always split into `input`, `output`, `cache_read`, `cache_write`. Budgets compare raw totals. The status also shows a cost-weighted figure (cache reads ×0.1, cache writes ×1.25, output ×5).
+Usage is always split into `input`, `output`, `cache_read`, `cache_write`. Spend and budgets are dollars at the API list prices of the model that made each call (`ledger.PRICES`, overridable per family in `forge.yaml → pricing`); raw tokens are kept as detail.
 
 
 ## Knowledge (KN-NNN)

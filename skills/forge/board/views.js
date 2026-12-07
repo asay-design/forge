@@ -14,18 +14,19 @@ function viewStatus() {
       h('p', { class: 'muted' }, 'Describe the first feature below.')),
     actionList(),
     newIterationCard(!it),
-    section('st-tokens', 'Tokens', () => [h('div', { class: 'meters' },
-      meterTile('This iteration', u.iteration_weighted, u.per_iteration),
-      meterTile(`Version ${s.label || ''}`, u.version_weighted, u.per_version)),
-    spendCard(d.config.current_version)], { open: false, peek: `iteration ${tok(u.iteration_weighted)}${u.per_iteration ? ' / ' + tok(u.per_iteration) : ''} · version ${tok(u.version_weighted)}${u.per_version ? ' / ' + tok(u.per_version) : ''}`,
+    section('st-tokens', 'Spend', () => [h('div', { class: 'meters' },
+      meterTile('This iteration', u.iteration_usd, u.usd_per_iteration, u.iteration_total),
+      meterTile(`Version ${s.label || ''}`, u.version_usd, u.usd_per_version, u.version_total)),
+    spendCard(d.config.current_version)], { open: false, peek: `iteration ${usd(u.iteration_usd)}${u.usd_per_iteration ? ' / ' + usd(u.usd_per_iteration) : ''} · version ${usd(u.version_usd)}${u.usd_per_version ? ' / ' + usd(u.usd_per_version) : ''}`,
       actions: h('button', { class: 'btn sm ghost', onclick: budgetDialog }, 'Budget') }),
     recentNotes());
 }
 
-function meterTile(label, used, cap) {
+function meterTile(label, used, cap, tokens) {
   const pct = cap ? Math.min(100, Math.round(100 * used / cap)) : 0;
-  return h('div', { class: 'meter-t' }, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, label), h('b', null, tok(used)),
-    h('span', { class: 'small muted' }, cap ? ` / ${tok(cap)} (${pct}%)` : ' · no budget')),
+  return h('div', { class: 'meter-t' }, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, label), h('b', null, usd(used)),
+    h('span', { class: 'small muted' }, cap ? ` / ${usd(cap)} (${pct}%)` : ' · no budget'), hint(API_NOTE)),
+    tokens != null ? h('div', { class: 'small muted' }, `${tok(tokens)} tokens`) : null,
     cap ? h('div', { class: 'meter' }, h('div', { class: 'fill' + (used > cap ? ' fail' : pct > 75 ? ' warn' : ''), style: { width: pct + '%' } })) : null);
 }
 
@@ -218,13 +219,14 @@ function actionRow(a) {
 
 function budgetDialog() {
   const b = D().config.budget || {};
-  const pi = h('input', { class: 'input', type: 'number', value: b.per_iteration || '' });
-  const pv = h('input', { class: 'input', type: 'number', value: b.per_version || '' });
+  const u = D().status.usage;
+  const money = (v) => h('input', { class: 'input', type: 'number', step: '0.05', min: '0', value: v ?? '' });
+  const pi = money(u.usd_per_iteration); const pv = money(u.usd_per_version); const pc = money(u.usd_block_cap);
   const ml = h('input', { class: 'input', type: 'number', value: b.max_loops || 3 });
-  modal('Budget', [h('p', { class: 'muted' }, 'Forge checks the budget before starting each block and pauses when the next one would cross it. Tokens are raw (cache reads included).'),
-    h('label', { class: 'field' }, 'Per iteration (tokens)', pi), h('label', { class: 'field' }, 'Per version (tokens)', pv),
-    h('label', { class: 'field' }, 'Loops per builder', ml)],
-  (close) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/budget', { per_iteration: pi.value, per_version: pv.value, max_loops: ml.value }, 'Budget saved')) close(); } }, 'Save')]);
+  modal('Budget', [h('p', { class: 'muted small' }, 'In dollars at the API list prices; your subscription is not charged. Forge pauses before a block that would cross a budget, and stops an agent loop that passes its cap.'),
+    h('label', { class: 'field' }, 'Per iteration ($)', pi), h('label', { class: 'field' }, 'Per version ($)', pv),
+    h('label', { class: 'field' }, 'Per agent loop ($)', pc), h('label', { class: 'field' }, 'Loops per builder', ml)],
+  (close) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/budget', { usd_per_iteration: pi.value, usd_per_version: pv.value, usd_block_cap: pc.value, max_loops: ml.value }, 'Budget saved')) close(); } }, 'Save')]);
 }
 
 function newIterationCard(first) {
@@ -452,7 +454,7 @@ function flowDiagram(g, opts = {}) {
 function pipelineSummary(it, pipe) {
   const est = D().kit ? estimateFor(pipe.doc) : null;
   return h('div', null,
-    est ? h('div', { class: 'muted small' }, `estimated ${tok(est)} tokens`) : null,
+    est ? h('div', { class: 'muted small' }, `estimated ${usd(est.usd)} (${tok(est.tok)} cost-weighted tokens)`) : null,
     h('table', { class: 't' }, h('tbody', null,
       (pipe.doc.agents || []).map((a) => h('tr', null, h('td', { class: 'mono' }, a.id), h('td', null, a.name), h('td', null, a.role === 'tests' ? 'writes the tests' : 'builds'),
         h('td', { class: 'mono small' }, a.assignee === 'user' ? 'you' : `${a.model} · ${a.effort}`), h('td', { class: 'mono small' }, (a.owns || []).join(', ') || 'any file'),
@@ -465,8 +467,11 @@ function pipelineSummary(it, pipe) {
 function estimateFor(doc) {
   const est = D().kit?.estimates || {};
   const e = { tests: 40000, build: 60000, review: 8000, ...(D().config.kit?.estimates || {}) };
-  return (doc.agents || []).reduce((s, a) => s + (a.assignee === 'user' ? 0 : (est[a.role || 'build'] || e[a.role || 'build'] || 50000)), 0)
-    + (doc.checks || []).filter((c) => c.kind === 'review').length * (e.review || 8000);
+  let t = 0, money = 0;
+  (doc.agents || []).filter((a) => a.assignee !== 'user').forEach((a) => { const n = est[a.role || 'build'] || e[a.role || 'build'] || 50000;
+    t += n; money += n * priceOf(a.model).input / 1e6; });
+  (doc.checks || []).filter((c) => c.kind === 'review').forEach((c) => { t += e.review || 8000; money += (e.review || 8000) * priceOf(c.model || 'haiku').input / 1e6; });
+  return t ? { tok: t, usd: money } : null;
 }
 
 // ---------------------------------------------------------------- Decisions
@@ -589,7 +594,7 @@ function versionCard(v) {
       kv('Iterations', `${its.length} (${its.filter((x) => x.step === 'done').length} done)`),
       kv('Decisions', `${decs.length}: ${decs.filter((x) => x.kind === 'user').length} yours, ${decs.filter((x) => x.kind === 'implementation').length} implementation, ${decs.filter((x) => x.kind === 'warning').length} warnings`),
       kv('Consultations', `${notes.length} note(s)`),
-      usage != null ? kv('Tokens', tok(usage)) : null,
+      usage != null ? kv('Spend', `${usd(d.status.usage.version_usd)} · ${tok(usage)} tokens`) : null,
       kv('Dates', `${v.dates?.created || ''}${v.dates?.closed ? ' → ' + v.dates.closed : ''}`),
       v.product_commit ? kv('Product at', h('span', { class: 'mono' }, v.product_commit.slice(0, 10))) : null,
       hasTag ? kv('Ledger tag', h('span', { class: 'mono' }, tag)) : null),
@@ -671,15 +676,15 @@ function spendCard(vid, iid) {
   if (!sp) return null;
   const ph = iid ? sp.iterations[iid] : sp.phases;
   if (!ph) return null;
-  const max = Math.max(1, ...Object.values(ph).map((x) => x.weighted));
+  const max = Math.max(1e-9, ...Object.values(ph).map((x) => x.usd));
   const rows = Object.keys(PHASE_LABEL).map((k) => h('div', { class: 'spend-row' },
     h('div', { class: 'spend-k', title: PHASE_HINT[k] }, h('b', null, PHASE_LABEL[k])),
-    h('div', { class: 'spend-bar' }, h('div', { class: 'fill ph-' + k, style: { width: (100 * ph[k].weighted / max) + '%' } })),
-    h('div', { class: 'spend-v' }, h('b', null, tok(ph[k].weighted)), h('div', { class: 'small muted' }, `${tok(ph[k].total)} all`)),
-    deep('intermediate') ? h('div', { class: 'small muted spend-parts' }, Object.entries(ph[k].parts).map(([p, x]) => `${p} ${tok(x.weighted)}`).join(' · ')) : null));
+    h('div', { class: 'spend-bar' }, h('div', { class: 'fill ph-' + k, style: { width: (100 * ph[k].usd / max) + '%' } })),
+    h('div', { class: 'spend-v' }, h('b', null, usd(ph[k].usd)), h('div', { class: 'small muted' }, `${tok(ph[k].total)} tokens`)),
+    deep('intermediate') ? h('div', { class: 'small muted spend-parts' }, Object.entries(ph[k].parts).map(([p, x]) => `${p} ${usd(x.usd)} (${tok(x.total)})`).join(' · ')) : null));
   return h('div', { class: 'spend' },
     h('div', { class: 'row' }, h('div', { class: 'subhead grow' }, iid ? 'By phase' : `By phase · version ${versionOf(vid).label || ''}`),
-      hint('Cost-weighted tokens (cache reads 0.1×, output 5×); all tokens below each. Planning includes Claude Code sessions opened in the project folder, read from their transcripts.'),
+      hint(API_NOTE + ' Raw tokens below each. Planning includes Claude Code sessions opened in the project folder, read from their transcripts.'),
       iid ? null : h('button', { class: 'btn sm ghost', title: 'Read the Claude Code sessions of this folder now', onclick: () => api('/api/usage/import', {}, (r) => r.changed ? 'Sessions read' : 'No new session activity') }, 'Refresh sessions')),
     rows);
 }

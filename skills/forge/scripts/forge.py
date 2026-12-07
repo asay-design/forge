@@ -68,10 +68,10 @@ def cmd_status(a):
     if r:
         print(f"RUN    {r['id']} · {r.get('result')}")
     u = s["usage"]
-    cap_i = f" of {human_tok(u['per_iteration'])}" if u["per_iteration"] else ""
-    cap_v = f" of {human_tok(u['per_version'])}" if u["per_version"] else ""
-    print(f"TOKENS iteration {human_tok(u['iteration_weighted'])}{cap_i} · version {human_tok(u['version_weighted'])}{cap_v}"
-          f" (cost-weighted) · all tokens {human_tok(u['version_total'])}")
+    cap_i = f" of ${u['usd_per_iteration']:.2f}" if u["usd_per_iteration"] else ""
+    cap_v = f" of ${u['usd_per_version']:.2f}" if u["usd_per_version"] else ""
+    print(f"SPEND  iteration ${u['iteration_usd']:.2f}{cap_i} · version ${u['version_usd']:.2f}{cap_v}"
+          f" (API prices; no charge with a subscription) · {human_tok(u['version_total'])} tokens")
     print("```")
     for x in s["actions"][:5]:
         print(f"- **{x['kind']}** {x['ref']}: {x['text']}")

@@ -50,9 +50,9 @@ function blockStates(pipe, detail) {
   for (const e of detail?.events || []) {
     const a = st[e.agent]; const c = st[e.check];
     switch (e.kind) {
-      case 'agent_started': if (a) { a.state = 'active'; a.loops.push('active'); a.live = 0; a.last = `loop ${e.loop} started`; } break;
-      case 'agent_activity': if (a) { a.activity.push(e); a.last = e.text; a.live = e.live_tokens || a.live; } break;
-      case 'agent_finished': if (a) { a.tokens += totalTok(e.usage); a.weighted = (a.weighted || 0) + wTok(e.usage); a.live = 0; a.state = 'checking'; a.last = e.error || 'checking…'; } break;
+      case 'agent_started': if (a) { a.state = 'active'; a.loops.push('active'); a.live = 0; a.model = e.model; a.last = `loop ${e.loop} started`; } break;
+      case 'agent_activity': if (a) { a.activity.push(e); a.last = e.text; a.live = e.live_usd ?? a.live; a.liveTok = e.live_tokens || a.liveTok; } break;
+      case 'agent_finished': if (a) { a.tokens += totalTok(e.usage); a.usd = (a.usd || 0) + (e.usd ?? costOf(e.usage, e.model || a.model)); a.live = 0; a.liveTok = 0; a.state = 'checking'; a.last = e.error || 'checking…'; } break;
       case 'agent_feedback': if (a) { a.loops[a.loops.length - 1] = 'fail'; a.state = 'idle'; a.last = 'tests failed; looping'; } break;
       case 'agent_done': if (a) { a.loops[a.loops.length - 1] = 'pass'; a.state = 'pass'; a.last = 'done'; } break;
       case 'agent_failed': if (a) { if (a.loops.length) a.loops[a.loops.length - 1] = 'fail'; a.state = 'fail'; a.last = e.reason; } break;
@@ -62,7 +62,7 @@ function blockStates(pipe, detail) {
       case 'budget_hit': if (a) { a.state = 'warn'; a.last = 'paused: budget'; } break;
       case 'check_started': if (c) { c.state = 'active'; } break;
       case 'check_result':
-        if (c) { c.state = e.ok ? 'pass' : 'fail'; c.loops.push(e.ok ? 'pass' : 'fail'); c.results.push(e); c.tokens += totalTok(e.usage); c.weighted = (c.weighted || 0) + wTok(e.usage); }
+        if (c) { c.state = e.ok ? 'pass' : 'fail'; c.loops.push(e.ok ? 'pass' : 'fail'); c.results.push(e); c.tokens += totalTok(e.usage); c.usd = (c.usd || 0) + (e.usd ?? (e.usage ? costOf(e.usage, e.model || 'haiku') : 0)); }
         else if (a && e.check === 'tests-exist') a.testsCheck = e;
         break;
       default: break;
@@ -113,7 +113,7 @@ function dag(pipe, states) {
       h('div', { class: 'mono small muted' }, isAgent ? (b.assignee === 'user' ? 'built by you' : `${b.model} · ${b.effort}`) : (b.kind === 'script' ? (b.run || []).join(', ') + ' · 0 tokens' : `${b.model} · ${b.effort}`)),
       h('div', { class: 'small nlast' }, s.state === 'active' ? h('span', { class: 'pulse' }, '● ') : null, s.last || (s.results?.length ? `${s.results.length} run(s)` : 'waiting')),
       h('div', { class: 'row small' }, h('div', { class: 'loops' }, (s.loops || []).map((x) => h('span', { class: x }))), h('div', { class: 'grow' }),
-        (s.tokens || s.live) ? h('span', { class: 'mono' }, tok((s.weighted || 0) + (s.live || 0))) : null))));
+        (s.tokens || s.live) ? h('span', { class: 'mono', title: `${tok((s.tokens || 0) + (s.liveTok || 0))} tokens` }, usd((s.usd || 0) + (s.live || 0))) : null))));
   }
   return wrap;
 }
@@ -123,7 +123,7 @@ function blockDetail(it, pipe, id, states, detail, editable, run) {
   const c = (pipe.checks || []).find((x) => x.id === id);
   const s = states[id] || {};
   const forbidden = (pipe.agents || []).filter((x) => x.role === 'tests').flatMap((x) => x.owns || []);
-  const cap = D().config.runner?.block_token_cap;
+  const cap = D().status.usage.usd_block_cap;
   if (a) {
     const report = detail ? Object.entries(detail.reports || {}).filter(([k]) => k.startsWith(id + '-loop')).map(([, v]) => v).pop() : null;
     const k = (x) => `pl:${id}:${x}`;
@@ -135,8 +135,8 @@ function blockDetail(it, pipe, id, states, detail, editable, run) {
         h('div', { class: 'kvgrid' },
           kv('Task', (a.requirements || []).join(', ') || '–'),
           kv('Model', a.assignee === 'user' ? 'you build this block' : `${a.model} · ${a.effort}`),
-          kv('Tokens', h('span', null, h('b', null, tok((s.weighted || 0) + (s.live || 0))), cap ? h('span', { class: 'muted' }, ` of ${tok(cap)} cap per loop`) : null,
-            s.tokens ? h('span', { class: 'muted small' }, ` · ${tok(s.tokens)} all`) : null, hint('Cost-weighted: cache reads 0.1×, output 5×. The cap counts these.')))),
+          kv('Spend', h('span', null, h('b', null, usd((s.usd || 0) + (s.live || 0))), cap ? h('span', { class: 'muted' }, ` · cap ${usd(cap)} per loop`) : null,
+            (s.tokens || s.liveTok) ? h('span', { class: 'muted small' }, ` · ${tok((s.tokens || 0) + (s.liveTok || 0))} tokens`) : null, hint(API_NOTE)))),
         section(k('setup'), 'Setup', () => h('div', { class: 'kvgrid' },
           kv('Role', a.role === 'tests' ? 'writes the tests before anything is built' : 'builds'),
           kv('Runs after', (a.after || []).join(', ') || 'first'),
@@ -187,7 +187,7 @@ function editBlock(it, a) {
 
 const EVENT_TEXT = {
   run_started: 'Run started', runner_started: 'Runner started', runner_resumed: 'Runner resumed', runner_exited: 'Runner stopped: waiting for you',
-  agent_started: (e) => `${e.agent} loop ${e.loop} started (${e.model})`, agent_finished: (e) => `${e.agent} finished loop ${e.loop} · ${tok(wTok(e.usage))} tokens (${tok(totalTok(e.usage))} all)`,
+  agent_started: (e) => `${e.agent} loop ${e.loop} started (${e.model})`, agent_finished: (e) => `${e.agent} finished loop ${e.loop} · ${usd(e.usd ?? costOf(e.usage, e.model))} (${tok(totalTok(e.usage))} tokens)`,
   agent_feedback: (e) => `${e.agent}: tests still failing, loop ${e.loop + 1}`, agent_done: (e) => `${e.agent} passed`, agent_failed: (e) => `${e.agent} failed: ${e.reason}`,
   agent_question: (e) => `${e.agent} asked you ${e.question}`, agent_unblocked: (e) => `${e.agent} got its answer`,
   check_result: (e) => `${e.check} on ${e.agent}: ${e.ok ? 'passing' : 'failing'}${e.failed?.length ? ' (' + e.failed.length + ' failing)' : ''}`,

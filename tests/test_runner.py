@@ -181,8 +181,9 @@ def test_budget_pauses_before_a_block(env):
                    "cache_creation_input_tokens": 1000}},
         {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
     ]})
-    # cost-weighted: 1000 + 5×4000 + 0.1×300000 + 1.25×1000 = 52k; the builder's 60k estimate crosses 70k
-    setup(env, budget={"per_iteration": 70000})
+    # at Sonnet API prices: (1000×2 + 4000×10 + 300000×0.10 + 1000×2.5) / 1e6 = $0.0745; the builder's estimate
+    # (60k input-equivalent tokens = $0.12) takes it over $0.15
+    setup(env, budget={"usd_per_iteration": 0.15})
     r = env.forge("run", "exec", "IT-001")
     assert "waiting" in r.stdout
     ev = events(env)
@@ -191,7 +192,7 @@ def test_budget_pauses_before_a_block(env):
     st = json.loads(env.forge("status", "--json").stdout)
     assert any(a["kind"] == "budget" for a in st["actions"])
     cfg = y(env, "forge.yaml")
-    cfg["budget"]["per_iteration"] = 500000
+    cfg["budget"]["usd_per_iteration"] = 5.0
     yaml.safe_dump(cfg, open(env.path(".forge", "forge.yaml"), "w"))
     assert "pass" in env.forge("run", "exec", "--resume", "RUN-0001").stdout
 
@@ -203,7 +204,7 @@ def test_resume_rechecks_before_looping_again(env):
         {"match": "a builder in Forge run", "writes": {"src/slug.py": WRONG}, "result": report(),
          "usage": {"input_tokens": 50000, "output_tokens": 10}},
     ]})
-    setup(env, budget={"per_iteration": 100000})
+    setup(env, budget={"usd_per_iteration": 0.2})  # one builder loop ($0.10) plus the next one's estimate ($0.12)
     assert "waiting" in env.forge("run", "exec", "IT-001").stdout
     import glob
     wt = glob.glob(os.path.join(env.env["FORGE_HOME"], "worktrees", "*", "RUN-0001", "AG-2"))[0]

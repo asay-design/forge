@@ -603,9 +603,9 @@ def new_config(name, kit=None):
                      "review": {"model": "haiku", "effort": "low"},
                      "draft": {"model": "sonnet", "effort": "medium"},
                      "chat": {"model": "sonnet", "effort": "low"}},
-        "budget": {"per_iteration": 150000, "per_version": 800000, "max_loops": 3},
+        "budget": {"usd_per_iteration": 1.5, "usd_per_version": 6.0, "max_loops": 3},
         "chat": {"cli": None},
-        "runner": {"worktrees_dir": None, "block_token_cap": 200000},
+        "runner": {"worktrees_dir": None, "usd_block_cap": 0.75},
         "peer": {"recommend": False},
         "models": dict(DEFAULT_MODEL_IDS),
     }
@@ -782,6 +782,135 @@ def weighted_tokens(u):
     u = u or {}
     return int(u.get("input", 0) + 5 * u.get("output", 0) + 0.1 * u.get("cache_read", 0)
                + 1.25 * u.get("cache_write", 0))
+
+
+# ---------------------------------------------------------------- dollars
+# What the tokens would cost at the API's list prices (USD per million tokens, November 2026). With a Claude
+# subscription nothing is charged; the figure makes spend comparable across models. Cache writes at the 5-minute
+# rate (1.25x input). A project can override any family in forge.yaml: pricing: {sonnet: {input: 2, ...}}.
+PRICES = {
+    "fable": {"input": 8.0, "output": 40.0, "cache_read": 0.20, "cache_write": 10.0},
+    "mythos": {"input": 8.0, "output": 40.0, "cache_read": 0.20, "cache_write": 10.0},
+    "opus": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0},
+    "sonnet": {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
+    "haiku": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
+}
+DEFAULT_ROLE_MODEL = {"agent": "sonnet", "draft": "sonnet", "review": "haiku", "chat": "sonnet"}
+
+
+def family(model):
+    m = str(model or "").lower()
+    return next((f for f in PRICES if f in m), None)
+
+
+def price(model, cfg=None):
+    """$ per million tokens for a model alias (sonnet) or id (claude-sonnet-5-5); unknown models count as Sonnet."""
+    cfg = cfg if cfg is not None else (config() if os.path.exists(p("forge.yaml")) else {})
+    ident = (cfg.get("models") or {}).get(model, model)
+    fam = family(ident) or family(model) or "sonnet"
+    over = (cfg.get("pricing") or {})
+    return {**PRICES[fam], **(over.get(fam) or {}), **(over.get(str(ident)) or {})}
+
+
+def role_model(role, cfg=None):
+    cfg = cfg if cfg is not None else config()
+    return ((cfg.get("defaults") or {}).get(role) or {}).get("model") or DEFAULT_ROLE_MODEL.get(role, "sonnet")
+
+
+def cost_of(u, model, cfg=None):
+    """Dollars for one usage block run on `model`."""
+    if not u:
+        return 0.0
+    pr = price(model, cfg)
+    return sum((u.get(k) or 0) * pr[k] for k in TOKEN_KEYS) / 1e6
+
+
+def usd(x):
+    return round(x or 0.0, 4)
+
+
+def run_cost(run, cfg=None):
+    """Dollars of one run: each agent loop at its own model, review checks at theirs."""
+    cfg = cfg if cfg is not None else config()
+    model_of, total = {}, 0.0
+    for e in events(run):
+        if e["kind"] == "agent_started":
+            model_of[e.get("agent")] = e.get("model")
+        if e.get("usage"):
+            m = e.get("model") or (model_of.get(e.get("agent")) if e["kind"] == "agent_finished" else None) \
+                or role_model("review" if e["kind"] == "check_result" else "agent", cfg)
+            total += cost_of(e["usage"], m, cfg)
+        elif e.get("tokens") and e["kind"] in ("agent_finished", "validator_result"):
+            total += cost_of({"input": e["tokens"]}, role_model("agent", cfg), cfg)
+    return total
+
+
+def part_cost(kind, u, cfg=None):
+    """An iteration's own calls (it.tokens): the draft runs on the draft model, reviews and explanations on the review one."""
+    return cost_of(u, role_model("draft" if kind == "draft" else "review", cfg), cfg)
+
+
+def note_cost(n, cfg=None):
+    return n.get("usd") if n.get("usd") is not None else cost_of(n.get("usage"), n.get("model") or role_model("chat", cfg), cfg)
+
+
+def iteration_cost(iid, cfg=None):
+    cfg = cfg if cfg is not None else config()
+    it = get(iid, {})
+    total = sum(run_cost(r, cfg) for r in it.get("runs") or [] if os.path.isdir(p("runs", r)))
+    total += sum(part_cost(k, u, cfg) for k, u in (it.get("tokens") or {}).items())
+    total += sum(note_cost(n, cfg) for n in entities("notes").values() if n.get("iteration") == iid)
+    return total
+
+
+def version_cost(vid, cfg=None):
+    cfg = cfg if cfg is not None else config()
+    v = get(vid, {})
+    total = sum(iteration_cost(i, cfg) for i in v.get("iterations") or [])
+    total += sum(note_cost(n, cfg) for n in entities("notes").values() if n.get("version") == vid and not n.get("iteration"))
+    return total
+
+
+def budget_usd(cfg=None):
+    """Budgets in dollars. Older ledgers kept them in cost-weighted tokens (input-equivalent): read those at the
+    agent model's input price until they are saved again in dollars."""
+    cfg = cfg if cfg is not None else config()
+    b = cfg.get("budget") or {}
+    rate = price(role_model("agent", cfg), cfg)["input"] / 1e6
+    conv = lambda new, old: b.get(new) if b.get(new) is not None else (round(b[old] * rate, 2) if b.get(old) else None)
+    r = cfg.get("runner") or {}
+    return {"per_iteration": conv("usd_per_iteration", "per_iteration"), "per_version": conv("usd_per_version", "per_version"),
+            "block_cap": r.get("usd_block_cap") if r.get("usd_block_cap") is not None
+            else (round(r["block_token_cap"] * rate, 2) if r.get("block_token_cap") else None)}
+
+
+def version_budget_usd(v, cfg=None):
+    vb = (v or {}).get("budget") or {}
+    if vb.get("usd") is not None:
+        return vb["usd"]
+    if vb.get("max_tokens"):  # v1-era version budget in tokens
+        return round(vb["max_tokens"] * price(role_model("agent", cfg), cfg)["input"] / 1e6, 2)
+    return budget_usd(cfg)["per_version"]
+
+
+def convert_budget_to_usd():
+    """Write the dollar budgets once, so forge.yaml says what the board shows. Returns True if it changed."""
+    cfg = config()
+    b, r = cfg.get("budget") or {}, cfg.get("runner") or {}
+    if not ({"per_iteration", "per_version"} & set(b) or "block_token_cap" in r):
+        return False
+    u = budget_usd(cfg)
+    for k in ("per_iteration", "per_version"):
+        b.pop(k, None)
+    b["usd_per_iteration"], b["usd_per_version"] = u["per_iteration"], u["per_version"]
+    r.pop("block_token_cap", None)
+    r["usd_block_cap"] = u["block_cap"]
+    cfg["budget"], cfg["runner"] = b, r
+    save_config(cfg)
+    if ledger_is_repo():
+        ledger_commit(f"Budget in dollars (API prices): iteration ${u['per_iteration']}, version ${u['per_version']}, "
+                      f"per loop ${u['block_cap']}")
+    return True
 
 
 def run_usage(run):
@@ -1086,6 +1215,8 @@ def status_info(vid=None):
             "usage": {"iteration": u_i, "version": u_v, "iteration_total": total_tokens(u_i),
                       "version_total": total_tokens(u_v), "iteration_weighted": weighted_tokens(u_i),
                       "version_weighted": weighted_tokens(u_v),
-                      "per_iteration": budget.get("per_iteration"),
-                      "per_version": (v.get("budget") or {}).get("max_tokens") or budget.get("per_version")},
+                      "iteration_usd": usd(iteration_cost(cur["id"], cfg)) if cur else 0.0,
+                      "version_usd": usd(version_cost(vid, cfg)),
+                      "usd_per_iteration": budget_usd(cfg)["per_iteration"], "usd_per_version": version_budget_usd(v, cfg),
+                      "usd_block_cap": budget_usd(cfg)["block_cap"]},
             "last_run": last_run, "actions": actions, "next": nxt, "depth": depth_for()}

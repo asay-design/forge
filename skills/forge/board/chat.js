@@ -73,7 +73,7 @@ function chatMessages() {
       t.actions?.length ? actionCards(cur, t, ti) : null]),
     sendingBubble(cur),
     h('div', { class: 'summary-box' }, h('div', { class: 'muted small' }, 'Summary that will be kept'), cur.summary || '–',
-      h('div', { class: 'muted small' }, `${tok(totalTok(cur.usage))} tokens so far`)));
+      h('div', { class: 'muted small' }, `${usd(costOf(cur.usage, cur.model))} so far · ${tok(totalTok(cur.usage))} tokens`)));
 }
 
 const ACTION_LABEL = { new_version: 'New version', new_iteration: 'New iteration', edit_requirement: 'Edit requirement',
@@ -88,7 +88,7 @@ function actionText(a) {
     case 'edit_requirement': return [h('b', null, p.id), p.title ? ` · ${p.title}` : '', p.description ? h('div', { class: 'small' }, p.description) : null,
       (p.acceptance || []).length ? h('ul', { class: 'small' }, p.acceptance.map((c) => h('li', null, `${c.text} (${c.check || 'test'})`))) : null];
     case 'reopen_decision': case 'withdraw_decision': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];
-    case 'set_budget': return h('b', null, Object.entries(p).map(([k, v]) => `${k.replace('_', ' ')} ${tok(+v)}`).join(' · '));
+    case 'set_budget': return h('b', null, Object.entries(p).map(([k, v]) => `${k.replace('usd_', '').replace(/_/g, ' ')} ${usd(+v)}`).join(' · '));
     case 'resume_run': return h('b', null, p.run);
     case 'drop_iteration': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];
     default: return JSON.stringify(p);

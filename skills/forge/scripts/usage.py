@@ -69,8 +69,11 @@ def import_sessions():
     """Read the project's Claude Code transcripts and update the per-session usage. Returns True if anything changed."""
     path = L.p(*SESSIONS)
     data = L.load_yaml(path) if os.path.exists(path) else {}
+    if data.get("v") != 2:  # before dollars: read every transcript again to price each message at its model
+        data = {"v": 2}
     data.setdefault("sessions", {})
     data.setdefault("files", {})
+    cfg = L.config()
     d = transcripts_dir()
     files = sorted(glob.glob(os.path.join(d, "**", "*.jsonl"), recursive=True)) if os.path.isdir(d) else []
     changed = False
@@ -97,20 +100,21 @@ def import_sessions():
             t = when(e.get("timestamp"))
             if not t:
                 continue
-            msgs[m.get("id") or len(msgs)] = (t, L.usage_of(m.get("usage")))  # chunks of one message repeat its usage
+            msgs[m.get("id") or len(msgs)] = (t, L.usage_of(m.get("usage")), m.get("model"))  # chunks repeat its usage
             first, last = first or t, t
         data["files"][rel] = sig
         changed = True
         if entry == "sdk-cli" or not msgs:  # Forge's own headless calls: already counted where they were made
             continue
-        buckets = {}
-        for t, u in msgs.values():
+        buckets, costs = {}, {}
+        for t, u, model in msgs.values():
             vid, iid = place(t, versions, windows)
             key = f"{vid}/{iid or '-'}"
             buckets[key] = L.add_usage(buckets.get(key), u)
+            costs[key] = L.usd(costs.get(key, 0) + L.cost_of(u, model or "opus", cfg))
         # one record per transcript file (a session's subagents have their own files)
         data["sessions"][rel] = {"session": sid, "entrypoint": entry, "first": first.isoformat(), "last": last.isoformat(),
-                                 "messages": len(msgs), "buckets": buckets}
+                                 "messages": len(msgs), "buckets": buckets, "usd": costs}
     if changed:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         L.dump_yaml(path, data)
@@ -118,15 +122,18 @@ def import_sessions():
     return changed
 
 
-def _add(acc, phase, part, u):
-    if not u:
+def _add(acc, phase, part, u, cost=0.0):
+    if not u and not cost:
         return
     acc[phase]["usage"] = L.add_usage(acc[phase]["usage"], u)
-    acc[phase]["parts"][part] = L.add_usage(acc[phase]["parts"].get(part), u)
+    acc[phase]["usd"] += cost or 0.0
+    pr = acc[phase]["parts"].setdefault(part, {"usage": {}, "usd": 0.0})
+    pr["usage"] = L.add_usage(pr["usage"], u)
+    pr["usd"] += cost or 0.0
 
 
 def _empty():
-    return {ph: {"usage": {}, "parts": {}} for ph in PHASES}
+    return {ph: {"usage": {}, "usd": 0.0, "parts": {}} for ph in PHASES}
 
 
 def chat_phase(n):
@@ -136,26 +143,27 @@ def chat_phase(n):
 
 def breakdown(vid=None):
     """Tokens of a version by phase and by iteration, with the parts each phase is made of."""
-    vid = vid or L.config().get("current_version")
+    cfg = L.config()
+    vid = vid or cfg.get("current_version")
     v = L.get(vid, {})
     total, per_it = _empty(), {}
     for iid in v.get("iterations") or []:
         it = L.get(iid, {})
         acc = per_it[iid] = _empty()
         toks = it.get("tokens") or {}
-        _add(acc, "planning", "drafts", toks.get("draft"))
+        _add(acc, "planning", "drafts", toks.get("draft"), L.part_cost("draft", toks.get("draft"), cfg))
         for k, u in toks.items():
             if k != "draft":
-                _add(acc, "explaining", k, u)
+                _add(acc, "explaining", k, u, L.part_cost(k, u, cfg))
         for run in it.get("runs") or []:
             if os.path.isdir(L.p("runs", run)):
-                _add(acc, "building", "agents", L.run_usage(run))
+                _add(acc, "building", "agents", L.run_usage(run), L.run_cost(run, cfg))
     notes = L.entities("notes").values()
     for n in notes:
         if n.get("version") != vid:
             continue
         acc = per_it.get(n.get("iteration")) or total
-        _add(acc, chat_phase(n), "chat", n.get("usage"))
+        _add(acc, chat_phase(n), "chat", n.get("usage"), L.note_cost(n, cfg))
     import chat
     for c in chat.open_consultations():  # still open: not a note yet, but already spent
         ref = c.get("ref") or ""
@@ -166,7 +174,8 @@ def breakdown(vid=None):
         if (L.get(iid, {}).get("version") if iid else L.config().get("current_version")) != vid:
             continue
         applied = any(a.get("status") == "applied" for t in c.get("turns") or [] for a in t.get("actions") or [])
-        _add(per_it.get(iid) or total, "planning" if applied else "questions", "chat", c.get("usage"))
+        _add(per_it.get(iid) or total, "planning" if applied else "questions", "chat", c.get("usage"),
+             L.cost_of(c.get("usage"), c.get("model") or L.role_model("chat", cfg), cfg))
     path = L.p(*SESSIONS)
     sessions = (L.load_yaml(path) if os.path.exists(path) else {}).get("sessions") or {}
     for s in sessions.values():
@@ -175,16 +184,16 @@ def breakdown(vid=None):
             if bv != vid:
                 continue
             acc = per_it.get(biid) if biid != "-" else None
-            _add(acc or total, "planning", "Claude Code sessions", u)
+            _add(acc or total, "planning", "Claude Code sessions", u, (s.get("usd") or {}).get(key, 0.0))
     for acc in per_it.values():  # the version's totals include every iteration's
         for ph in PHASES:
-            for part, u in acc[ph]["parts"].items():
-                _add(total, ph, part, u)
+            for part, x in acc[ph]["parts"].items():
+                _add(total, ph, part, x["usage"], x["usd"])
 
     def shape(acc):
-        return {ph: {"usage": acc[ph]["usage"], "weighted": L.weighted_tokens(acc[ph]["usage"]),
-                     "total": L.total_tokens(acc[ph]["usage"]),
-                     "parts": {k: {"weighted": L.weighted_tokens(u), "total": L.total_tokens(u)} for k, u in acc[ph]["parts"].items()}}
+        return {ph: {"usage": acc[ph]["usage"], "usd": L.usd(acc[ph]["usd"]), "total": L.total_tokens(acc[ph]["usage"]),
+                     "parts": {k: {"usd": L.usd(x["usd"]), "total": L.total_tokens(x["usage"]), "usage": x["usage"]}
+                               for k, x in acc[ph]["parts"].items()}}
                 for ph in PHASES}
     return {"version": vid, "phases": shape(total), "iterations": {i: shape(a) for i, a in per_it.items()},
             "sessions": len(sessions), "transcripts": transcripts_dir()}
@@ -195,13 +204,13 @@ def cmd_usage(a):
     if a.import_sessions:
         print("imported" if import_sessions() else "no new session activity")
     b = breakdown(a.version)
-    print(f"Tokens of {b['version']} by phase (cost-weighted · all tokens):")
+    print(f"Spend of {b['version']} by phase, in dollars at API prices (no charge with a subscription) · all tokens:")
     for ph in PHASES:
         x = b["phases"][ph]
-        parts = ", ".join(f"{k} {p['weighted'] // 1000}k" for k, p in x["parts"].items())
-        print(f"  {ph:<11} {x['weighted'] // 1000:>6}k · {x['total'] // 1000:>6}k   {parts}")
+        parts = ", ".join(f"{k} ${p['usd']:.2f}" for k, p in x["parts"].items())
+        print(f"  {ph:<11} ${x['usd']:>7.2f} · {x['total'] // 1000:>6}k   {parts}")
     for iid, acc in b["iterations"].items():
-        print(f"  {iid}: " + " · ".join(f"{ph} {acc[ph]['weighted'] // 1000}k" for ph in PHASES))
+        print(f"  {iid}: " + " · ".join(f"{ph} ${acc[ph]['usd']:.2f}" for ph in PHASES))
     print(f"Claude Code sessions read from {b['transcripts']} ({b['sessions']} recorded)")
 
 
