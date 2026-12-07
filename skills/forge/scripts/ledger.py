@@ -841,10 +841,11 @@ def run_state(run):
     if meta.get("result") not in (None, "running"):
         return meta.get("result")
     ev = events(run)
-    waits = [e for e in ev if e["kind"] in ("waiting_on_user", "runner_resumed", "runner_exited")]
-    if waits and waits[-1]["kind"] == "waiting_on_user":
-        return "waiting"
+    last_wait = max((i for i, e in enumerate(ev) if e["kind"] == "waiting_on_user"), default=-1)
+    last_start = max((i for i, e in enumerate(ev) if e["kind"] in ("runner_started", "runner_resumed")), default=-1)
     pid = meta.get("runner_pid")
+    if last_wait > last_start and not (pid and _alive(pid)):
+        return "waiting"
     if pid and _alive(pid):
         return "running"
     return "stopped"

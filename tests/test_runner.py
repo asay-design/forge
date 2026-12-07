@@ -1,0 +1,249 @@
+"""The iteration flow and the deterministic runner, end to end with the fake Claude CLI (no tokens)."""
+import json
+import os
+import shutil
+import sys
+
+import yaml
+
+from conftest import git
+
+DRAFT = {
+    "title": "Slugify",
+    "requirements": [{"title": "Slugify text", "description": "Turn a title into a URL slug.",
+                      "acceptance": [{"text": "lowercases and joins words with -", "check": "test"},
+                                     {"text": "drops punctuation", "check": "test"}]}],
+    "design": {"summary": "One function slugify() in src/slug.py.", "files": [{"path": "src/slug.py", "change": "new"}],
+               "diagram": {"nodes": [{"id": "slug", "label": "slugify()"}], "edges": []}},
+    "decisions": [{"title": "Regex or str methods", "kind": "implementation",
+                   "options": [{"key": "A", "name": "re"}, {"key": "B", "name": "str"}], "chosen": "A",
+                   "rationale": "handles punctuation in one pass"}],
+    "pipeline": {"template": "feature", "agents": [{"id": "AG-2", "owns": ["src/**"]}]},
+}
+
+TESTS = '''import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+
+def test_REQ_001_a_lowercases_and_joins():
+    from slug import slugify
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_REQ_001_b_drops_punctuation():
+    from slug import slugify
+    assert slugify("Hello, World!") == "hello-world"
+'''
+WRONG = "def slugify(t):\n    return '-'.join(t.lower().split())\n"
+RIGHT = "import re\n\ndef slugify(t):\n    return '-'.join(re.findall(r'[a-z0-9]+', t.lower()))\n"
+
+
+def report(**kw):
+    return {"changed_files": kw.get("files", []), "notes": kw.get("notes", "ok"), "questions": kw.get("questions", []),
+            "explanation": kw.get("explanation", "It works like the design says.")}
+
+
+def setup(env, draft=DRAFT, budget=None, kit="web"):
+    env.forge("init", "--kit", kit, "--goal", "a tiny text tool")
+    cfg_path = env.path(".forge", "forge.yaml")
+    cfg = yaml.safe_load(open(cfg_path))
+    cfg["tools"] = {"python": [sys.executable]}
+    if budget:
+        cfg["budget"].update(budget)
+    yaml.safe_dump(cfg, open(cfg_path, "w"), sort_keys=False)
+    env.forge("it", "new", "Make slugs from titles")
+    path = os.path.join(env.home, "draft.json")
+    json.dump(draft, open(path, "w"))
+    env.forge("it", "draft", "IT-001", "--from-file", path)
+    env.forge("it", "approve", "IT-001")
+
+
+def y(env, *parts):
+    return yaml.safe_load(open(env.path(".forge", *parts)))
+
+
+def events(env, run="RUN-0001"):
+    return [json.loads(x) for x in open(env.path(".forge", "runs", run, "events.jsonl"))]
+
+
+def test_full_iteration_loop_fix_validate_review(env):
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report(files=["tests/test_slug.py"])},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": WRONG}, "result": report(files=["src/slug.py"])},
+        {"match": "Forge ran the checks", "writes": {"src/slug.py": RIGHT},
+         "result": report(files=["src/slug.py"], explanation="slugify() keeps letters and digits with a regex.")},
+    ]})
+    setup(env)
+    pipe = y(env, "pipelines", "PIPE-IT-001.yaml")
+    assert [a["id"] for a in pipe["agents"]] == ["AG-1", "AG-2"]
+    assert pipe["checks"][0]["criteria"] == ["REQ-001.a", "REQ-001.b"]
+    assert y(env, "decisions", "DEC-001.yaml")["decided_by"] == "claude"
+
+    r = env.forge("run", "exec", "IT-001")
+    assert "RUN-0001: pass" in r.stdout, r.stdout + r.stderr
+    ev = events(env)
+    kinds = [e["kind"] for e in ev]
+    assert kinds.count("agent_started") == 3  # tests, builder loop 1, builder loop 2
+    loop1 = [e for e in ev if e["kind"] == "check_result" and e.get("check") == "CHK-1"][0]
+    assert loop1["ok"] is False and loop1["failed"] == ["test_REQ_001_b_drops_punctuation"]
+    fb = [e for e in ev if e["kind"] == "agent_feedback"][0]["feedback"]
+    assert "test_REQ_001_b_drops_punctuation" in fb and "test_REQ_001_a" not in fb  # only what failed
+    calls = env.calls()
+    assert "--resume" in calls[2]["argv"]  # loop 2 resumes the builder's session
+    assert any(e["kind"] == "agent_activity" and "edited" in e["text"] for e in ev)
+    finished = [e for e in ev if e["kind"] == "agent_finished"]
+    assert all(set(e["usage"]) == {"input", "output", "cache_read", "cache_write"} for e in finished)
+    assert y(env, "iterations", "IT-001.yaml")["step"] == "validate"
+    assert y(env, "runs", "RUN-0001", "run.yaml")["tokens"]["cache_read"] > 0
+
+    env.forge("it", "validate", "IT-001", "--ok")
+    assert os.path.exists(env.path("src", "slug.py"))  # merged into the product
+    assert "forge/" not in (git(env.root, "branch") or "")  # run branches cleaned up
+    assert git(env.root, "log", "-1", "--format=%s") == "Slugify"  # product history has no Forge IDs
+    review = {"explanation": "slugify() lowercases, keeps [a-z0-9] runs and joins them with -.",
+              "blocks": [{"id": "slug", "name": "Slugify", "summary": "Turns titles into slugs",
+                          "files": ["src/slug.py"], "doc": "# Slugify\nUses a regex (DEC-001)."}], "edges": []}
+    path = os.path.join(env.home, "review.json")
+    json.dump(review, open(path, "w"))
+    env.forge("it", "review", "IT-001", "--from-file", path)
+    it = y(env, "iterations", "IT-001.yaml")
+    assert it["step"] == "done" and "regex" in open(env.path(".forge", "docs", "slug.md")).read()
+    assert y(env, "docs", "index.yaml")["blocks"][0]["iterations"] == ["IT-001"]
+    assert env.forge("check").returncode == 0
+
+
+def test_guard_refuses_and_owns_are_enforced(env):
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT, "tests/test_slug.py": "def test_x(): pass\n"},
+         "bash_writes": {"README.md": "hacked\n"}, "result": report()},
+        {"match": "Forge ran the checks", "writes": {"src/slug.py": RIGHT}, "result": report()},
+    ]})
+    setup(env)
+    env.forge("run", "exec", "IT-001", ok=False)
+    ev = events(env)
+    viol = [e for e in ev if e["kind"] == "owns_violation"]
+    assert viol and viol[0]["files"] == ["README.md"]  # the shell write was undone
+    wt = os.path.join(env.home, "worktrees")
+    assert not any("hacked" in open(os.path.join(d, f)).read() for d, _, fs in os.walk(wt) for f in fs
+                   if f == "README.md")
+    tests = [open(os.path.join(d, f)).read() for d, _, fs in os.walk(wt) for f in fs if f == "test_slug.py"]
+    assert tests and all("test_REQ_001_a" in t for t in tests)  # the hook refused the builder's test edit
+
+
+def test_parallel_builders(env):
+    draft = dict(DRAFT, requirements=DRAFT["requirements"] + [
+        {"title": "Count words", "description": "count", "acceptance": [{"text": "counts words", "check": "test"}]}],
+        pipeline={"template": "two_parts", "agents": [{"id": "AG-2", "owns": ["src/slug.py"], "requirements": [1]},
+                                                      {"id": "AG-3", "owns": ["src/count.py"], "requirements": [2]}]})
+    tests2 = TESTS + '''
+
+def test_REQ_002_a_counts_words():
+    from count import count
+    assert count("a b c") == 3
+'''
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": tests2}, "result": report()},
+        {"match": "Builder A", "writes": {"src/slug.py": RIGHT}, "sleep": 0.6, "result": report()},
+        {"match": "Builder B", "writes": {"src/count.py": "def count(t):\n    return len(t.split())\n"}, "sleep": 0.6,
+         "result": report()},
+    ]})
+    setup(env, draft=draft)
+    r = env.forge("run", "exec", "IT-001")
+    assert "pass" in r.stdout, r.stdout + r.stderr
+    ev = events(env)
+    start = {e["agent"]: i for i, e in enumerate(ev) if e["kind"] == "agent_started"}
+    end = {e["agent"]: i for i, e in enumerate(ev) if e["kind"] == "agent_finished"}
+    assert start["AG-3"] < end["AG-2"] and start["AG-2"] < end["AG-3"]  # they overlapped
+
+
+def test_question_waits_then_resumes(env):
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "Answers from the user", "writes": {"src/slug.py": RIGHT}, "result": report()},
+        {"match": "a builder in Forge run", "result": report(questions=["Keep accents or drop them?"])},
+    ]})
+    setup(env)
+    r = env.forge("run", "exec", "IT-001")
+    assert "waiting" in r.stdout
+    st = json.loads(env.forge("status", "--json").stdout)
+    assert any(a["kind"] == "question" for a in st["actions"])
+    env.forge("it", "answer", "IT-001", "Q-1", "drop them")
+    r = env.forge("run", "exec", "--resume", "IT-001")
+    assert "pass" in r.stdout, r.stdout + r.stderr
+    assert "drop them" in env.calls()[-1]["prompt"]
+
+
+def test_budget_pauses_before_a_block(env):
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report(),
+         "usage": {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 10000,
+                   "cache_creation_input_tokens": 1000}},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
+    ]})
+    setup(env, budget={"per_iteration": 70000})
+    r = env.forge("run", "exec", "IT-001")
+    assert "waiting" in r.stdout
+    ev = events(env)
+    assert any(e["kind"] == "budget_hit" for e in ev)
+    assert [e["agent"] for e in ev if e["kind"] == "agent_started"] == ["AG-1"]
+    st = json.loads(env.forge("status", "--json").stdout)
+    assert any(a["kind"] == "budget" for a in st["actions"])
+    cfg = y(env, "forge.yaml")
+    cfg["budget"]["per_iteration"] = 500000
+    yaml.safe_dump(cfg, open(env.path(".forge", "forge.yaml"), "w"))
+    assert "pass" in env.forge("run", "exec", "--resume", "RUN-0001").stdout
+
+
+def test_resume_after_a_crash_reruns_the_interrupted_loop(env):
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
+    ]})
+    setup(env)
+    env.forge("run", "exec", "IT-001")  # passes
+    # simulate a crash in a second run: started but never finished
+    it = y(env, "iterations", "IT-001.yaml")
+    it["step"] = "build"
+    yaml.safe_dump(it, open(env.path(".forge", "iterations", "IT-001.yaml"), "w"))
+    import subprocess
+    subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); import runner, os; os.chdir(%r); "
+                    "r = runner.start('IT-001'); import ledger as L; L.emit(r, 'agent_started', agent='AG-1', loop=1, "
+                    "session='s1')" % (os.path.join(os.path.dirname(__file__), "..", "skills", "forge", "scripts"),
+                                       env.root)], check=True, env=env.env)
+    r = env.forge("run", "exec", "--resume", "RUN-0002")
+    assert "pass" in r.stdout, r.stdout + r.stderr
+    starts = [e for e in events(env, "RUN-0002") if e["kind"] == "agent_started" and e["agent"] == "AG-1"]
+    assert [e["loop"] for e in starts] == [1, 1]
+
+
+def test_new_warnings_become_user_decisions(env):
+    kit = os.path.join(env.home, "kits", "warnkit")
+    shutil.copytree(os.path.join(os.path.dirname(__file__), "..", "skills", "forge", "kits", "web"), kit)
+    with open(os.path.join(kit, "warn_reader.py"), "w") as fh:
+        fh.write('''import json, os, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+r = subprocess.run([sys.executable, os.path.join(here, "..", "_lib", "junit.py")] + args, capture_output=True, text=True)
+res = json.loads(r.stdout)
+res["warnings"].append({"tool_id": "W-42", "file": "src/slug.py", "line": 1, "text": "unused import", "severity": "warning"})
+print(json.dumps(res))
+''')
+    k = yaml.safe_load(open(os.path.join(kit, "kit.yaml")))
+    k["name"] = "warnkit"
+    k["checks"]["tests"]["reader"] = "warn_reader.py"
+    yaml.safe_dump(k, open(os.path.join(kit, "kit.yaml"), "w"))
+    env.scenario({"rules": [
+        {"match": "the test writer", "writes": {"tests/test_slug.py": TESTS}, "result": report()},
+        {"match": "a builder in Forge run", "writes": {"src/slug.py": RIGHT}, "result": report()},
+    ]})
+    setup(env, kit="warnkit")
+    assert "pass" in env.forge("run", "exec", "IT-001").stdout
+    decs = [d for d in (yaml.safe_load(open(os.path.join(env.path(".forge", "decisions"), f)))
+                        for f in os.listdir(env.path(".forge", "decisions"))) if d["kind"] == "warning"]
+    assert len(decs) == 1 and decs[0]["status"] == "open" and decs[0]["warning"]["tool_id"] == "W-42"
+    env.forge("decide", decs[0]["id"], "accept", "--why", "the import is used by a later iteration", "--expires", "2.0")
+    import kits  # noqa: F401  (accepted warnings are no longer new)
+    os.chdir(env.root)
+    import ledger as L
+    assert L.accepted_warnings()[0]["tool_id"] == "W-42"

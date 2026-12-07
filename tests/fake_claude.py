@@ -25,6 +25,7 @@ A response may contain:
   exit         process exit code (default 0)
   error        make it an error result with this text
   commit       true: `git add -A && git commit` in the cwd after writing
+  bash_writes  {"path": "content"}     files written without hooks (like a shell command would)
 """
 import json
 import os
@@ -151,6 +152,14 @@ def main():
             emit({"type": "user", "session_id": session, "message": {"content": [
                 {"type": "tool_result", "tool_use_id": tid, "is_error": not ok,
                  "content": why or "ok"}]}})
+    for path, content in (resp.get("bash_writes") or {}).items():
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if stream:
+            emit({"type": "assistant", "session_id": session, "message": {"content": [
+                {"type": "tool_use", "id": "toolu_bash", "name": "Bash", "input": {"command": f"echo > {path}"}}],
+                "usage": share}})
     if resp.get("sleep") and not steps:
         time.sleep(float(resp["sleep"]))
     if resp.get("commit"):

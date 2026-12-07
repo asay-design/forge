@@ -1,0 +1,40 @@
+{{project}}
+
+The user wants this next (in their words):
+
+> {{description}}
+
+Draft one Forge iteration for it. The user will review every part before anything is built, at depth **{{depth}}** (their experience: {{areas}}).
+
+## What exists
+
+Version goal: {{goal}} · out of scope: {{out_of_scope}}
+
+Requirements so far:
+{{requirements}}
+
+How it works today (documented blocks):
+{{docs}}
+
+Files in the product:
+```
+{{files}}
+```
+
+Issues this iteration fixes: {{issues}}
+
+## Draft
+
+1. **requirements**: usually one, at most three. Title, a short description, and acceptance criteria that are observable and verifiable. Mark each criterion `test` (automated), `manual` (the user checks it by trying the product) or `review` (a reviewer reads the code). Cover what users would actually do: for a hover, also moving fast between items; for a counter, also wrap-around.
+2. **design**: `summary` (two or three sentences on how it will work), `approach` (the key mechanism in plain words), `diagram` (nodes and edges of the parts involved and what flows between them), `files` (every file to create or change), `tests` (test names, `test_REQ_NNN_x_…` style with placeholders for the number).
+3. **decisions**: every choice with more than one reasonable answer.
+   - `kind: user` when the choice changes something observable from outside the product (behaviour, interfaces, required performance, cost, compatibility, anything irreversible), and always for these topics:
+{{user_decisions}}
+     Give 2–4 options with pros and cons and leave `chosen` empty. {{recommend}}
+   - `kind: implementation` when it only changes how the result is reached. Choose one (`chosen`) and give the `rationale` in one sentence; the user can reopen it.
+4. **pipeline**: pick a `template` from the kit:
+{{templates}}
+   For each agent you can set `owns` (the file globs it may change: builders must not own the tests), `requirements` (1-based indexes into your requirements list, when the template has several builders), `model`/`effort` (only if this work needs more or less than the default) and short `instructions`. Things Claude is weak at in this kind of project (suggest `assignee: user` for those):
+{{weak_at}}
+
+Keep it small: one feature the user can try at the end of this iteration.

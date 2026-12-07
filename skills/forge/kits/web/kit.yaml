@@ -7,6 +7,9 @@ tools:
 settings:
   tests_path: tests          # what pytest runs
   serve: ""                  # how to start the app for validation, e.g. ".venv/bin/uvicorn src.server.main:app"
+test_rules:
+  - Import the code under test inside each test function, so a missing module fails each test on its own instead of the whole file.
+agent_commands: [python, python3, .venv/bin/python, pytest, ls, cat, git diff, git status]
 checks:
   tests:
     description: pytest with a JUnit report; each test named test_REQ_NNN_x_… counts for that criterion

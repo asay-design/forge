@@ -1,0 +1,580 @@
+"""Iterations: one feature through spec → design → build → validate → review → done.
+
+Claude drafts (requirement, design, decisions, pipeline) in one headless call with a
+context pack Forge builds itself; the user approves; the runner builds; the user tries
+it; Claude explains what was built. The user can do every step from the board.
+"""
+import json
+import os
+import string
+import subprocess
+
+import ledger as L
+from ledger import ForgeError
+
+STEP_NEXT = {"spec": "design", "design": "build", "build": "validate", "validate": "review", "review": "done"}
+
+
+# ---------------------------------------------------------------- formatting for prompts
+def fmt_req(r):
+    lines = [f"### {r['id']} · {r.get('title')} ({r.get('priority', 'must')})", "", (r.get("description") or "").strip(),
+             "", "Acceptance criteria:"]
+    for c in r.get("acceptance") or []:
+        lines.append(f"- **{c['id']}** {c['text']} _(checked by {c.get('check', 'test')})_")
+    return "\n".join(lines) + "\n"
+
+
+def fmt_design(it):
+    d = it.get("design") or {}
+    if not d:
+        return "(no design recorded)"
+    out = [d.get("summary", "").strip()]
+    if d.get("approach"):
+        out += ["", d["approach"].strip()]
+    if d.get("files"):
+        out += ["", "Files:"] + [f"- `{f.get('path')}` ({f.get('change', 'modify')}){': ' + f['note'] if f.get('note') else ''}"
+                                  for f in d["files"]]
+    decs = [L.get(x, {}) for x in it.get("decisions") or []]
+    decided = [x for x in decs if x.get("status") == "decided" and x.get("kind") != "warning"]
+    if decided:
+        out += ["", "Decisions (follow them):"]
+        for x in decided:
+            opt = next((o for o in x.get("options") or [] if o.get("key") == x.get("chosen")), {})
+            out.append(f"- {x['id']} {x.get('title')}: **{opt.get('name', x.get('chosen'))}**: {x.get('rationale')}")
+    return "\n".join(out).strip()
+
+
+def fmt_checks(kit, checks):
+    out = []
+    for c in checks:
+        if c.get("kind") == "review":
+            out.append(f"- {c['id']} {c.get('name')}: a reviewer reads your changes against {', '.join(c.get('criteria') or [])}")
+            continue
+        for n in c.get("run") or []:
+            spec = (kit.get("checks") or {}).get(n) or {}
+            out.append(f"- {c['id']} {c.get('name')}: `{n}`: {spec.get('description', '')}")
+    return "\n".join(out) or "- (none)"
+
+
+def project_brief(kit):
+    """The stable part of every prompt (kept identical so the cache serves it between agents)."""
+    cfg = L.config()
+    v = L.get(cfg.get("current_version"), {})
+    return "\n".join([
+        f"Project: {cfg.get('project')} · version {v.get('label')}: {v.get('goal') or v.get('name') or ''}".strip(),
+        f"Kind of project (Forge kit): {kit.get('name')}: {kit.get('description', '')}",
+        "Tests are named after the criterion they check: `test_REQ_NNN_x_short_description` "
+        "(REQ-001.b → test_REQ_001_b_…), so Forge can map results to criteria.",
+    ])
+
+
+# ---------------------------------------------------------------- context pack
+def file_tree(limit=250):
+    out = L.git("ls-files") or ""
+    files = [f for f in out.splitlines() if f]
+    more = len(files) - limit
+    return "\n".join(files[:limit]) + (f"\n… and {more} more" if more > 0 else "")
+
+
+def docs_digest(limit=6000):
+    idx = L.load_yaml(L.p("docs", "index.yaml")) if os.path.exists(L.p("docs", "index.yaml")) else {}
+    lines = []
+    for b in idx.get("blocks") or []:
+        lines.append(f"- **{b.get('name')}** ({b.get('id')}): {b.get('summary', '')} · files: {', '.join(b.get('files') or [])}")
+    for e in idx.get("edges") or []:
+        lines.append(f"  - {e.get('from')} → {e.get('to')}: {e.get('label', '')}")
+    text = "\n".join(lines)
+    return text[:limit] or "(nothing documented yet)"
+
+
+def draft_context(it, kit):
+    cfg = L.config()
+    v = L.get(it["version"])
+    prof = L.profile()
+    reqs = L.requirements()
+    others = [f"- {r['id']} {r.get('title')} ({r.get('status')})" for r in reqs.values() if r.get("status") != "dropped"]
+    tpls = "\n".join(f"- `{n}`: {t.get('description', '')} (agents: "
+                     + ", ".join(f"{a['id']} {a.get('name')} [{a.get('role', 'build')}]" for a in t.get("agents") or []) + ")"
+                     for n, t in (kit.get("pipelines") or {}).items())
+    issues = []
+    for x in it.get("fixes") or []:
+        iss = L.get(x, {})
+        issues.append(f"- {x}: {iss.get('text')} (found in {iss.get('iteration')})")
+    return {
+        "project": project_brief(kit),
+        "description": (it.get("description") or it.get("title") or "").strip(),
+        "goal": v.get("goal") or "", "out_of_scope": "; ".join(v.get("out_of_scope") or []) or "none",
+        "depth": L.depth_for(kit.get("area")),
+        "areas": "; ".join(f"{a.get('area')}: {a.get('level')}" for a in prof.get("areas") or []) or "not recorded",
+        "requirements": "\n".join(others) or "(none yet)",
+        "docs": docs_digest(),
+        "files": file_tree(),
+        "templates": tpls,
+        "user_decisions": "\n".join(f"- {x}" for x in kit.get("user_decisions") or []) or "- (none listed)",
+        "weak_at": "\n".join(f"- {x}" for x in kit.get("weak_at") or []) or "- (nothing listed)",
+        "issues": "\n".join(issues) or "(none)",
+        "recommend": "You may say which option you would pick." if (cfg.get("peer") or {}).get("recommend")
+        else "For user decisions, do not say which option you prefer.",
+    }
+
+
+DRAFT_SCHEMA = {
+    "type": "object",
+    "required": ["title", "requirements", "design", "decisions", "pipeline"],
+    "properties": {
+        "title": {"type": "string"},
+        "requirements": {"type": "array", "items": {"type": "object", "required": ["title", "description", "acceptance"],
+                         "properties": {"title": {"type": "string"}, "description": {"type": "string"},
+                                        "priority": {"enum": ["must", "should", "could"]},
+                                        "acceptance": {"type": "array", "items": {"type": "object", "required": ["text"],
+                                                       "properties": {"text": {"type": "string"},
+                                                                      "check": {"enum": ["test", "manual", "review"]}}}}}}},
+        "design": {"type": "object", "required": ["summary"], "properties": {
+            "summary": {"type": "string"}, "approach": {"type": "string"},
+            "diagram": {"type": "object", "properties": {
+                "nodes": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "label": {"type": "string"}}}},
+                "edges": {"type": "array", "items": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}}}}},
+            "files": {"type": "array", "items": {"type": "object", "properties": {
+                "path": {"type": "string"}, "change": {"enum": ["new", "modify", "delete"]}, "note": {"type": "string"}}}},
+            "tests": {"type": "array", "items": {"type": "string"}}}},
+        "decisions": {"type": "array", "items": {"type": "object", "required": ["title", "kind", "options"], "properties": {
+            "title": {"type": "string"}, "kind": {"enum": ["user", "implementation"]}, "context": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "object", "properties": {
+                "key": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"},
+                "pros": {"type": "array", "items": {"type": "string"}}, "cons": {"type": "array", "items": {"type": "string"}}}}},
+            "chosen": {"type": "string"}, "rationale": {"type": "string"}}}},
+        "pipeline": {"type": "object", "required": ["template"], "properties": {
+            "template": {"type": "string"},
+            "agents": {"type": "array", "items": {"type": "object", "properties": {
+                "id": {"type": "string"}, "owns": {"type": "array", "items": {"type": "string"}},
+                "requirements": {"type": "array", "items": {"type": "integer"}},
+                "instructions": {"type": "string"}, "model": {"type": "string"}, "effort": {"type": "string"},
+                "assignee": {"enum": ["claude", "user"]}}}}}},
+    },
+}
+
+
+# ---------------------------------------------------------------- commands
+def new(description, title=None, fixes=None, version=None):
+    cfg = L.config()
+    vid = version or cfg.get("current_version")
+    v = L.get(vid)
+    if v.get("status") in ("closed", "abandoned"):
+        raise ForgeError(f"{vid} is {v['status']}: start a new version (`forge.py version new <label>`)")
+    iid = L.next_id("iter")
+    it = {"id": iid, "version": vid, "title": (title or description.strip().splitlines()[0])[:80],
+          "description": description.strip(), "step": "spec", "requirements": [], "decisions": [], "design": None,
+          "pipeline": None, "runs": [], "questions": [], "issues": [], "fixes": fixes or [], "commits": [],
+          "tokens": {}, "dates": {"created": L.today()}}
+    L.save(it)
+    v.setdefault("iterations", []).append(iid)
+    if v.get("status") == "planning":
+        v["status"] = "active"
+    L.save(v)
+    for x in fixes or []:
+        iss = L.get(x)
+        iss["status"] = "planned"
+        iss["fixed_by"] = iid
+        L.save(iss)
+    L.ledger_commit(f"{iid} created: {it['title']}")
+    return it
+
+
+def draft(iid):
+    import kits
+    import runner
+    it = L.get(iid)
+    if it.get("step") not in ("spec", "design"):
+        raise ForgeError(f"{iid} is at step {it.get('step')}; drafts are made before the build")
+    kit = kits.load()
+    ctx = draft_context(it, kit)
+    prompt = runner.render("draft-prompt.md", ctx)
+    d = (L.config().get("defaults") or {}).get("draft") or {"model": "sonnet", "effort": "medium"}
+    data, usage, _ = runner.claude_once(prompt, d.get("model", "sonnet"), d.get("effort", "medium"), schema=DRAFT_SCHEMA)
+    return apply_draft(iid, data, usage, kit)
+
+
+def apply_draft(iid, data, usage, kit):
+    """Validate a draft and write it into the ledger: requirements, decisions, design, pipeline."""
+    it = L.get(iid)
+    problems = []
+    if not data.get("requirements"):
+        problems.append("no requirements")
+    tpl_name = (data.get("pipeline") or {}).get("template")
+    tpl = (kit.get("pipelines") or {}).get(tpl_name)
+    if not tpl:
+        problems.append(f"pipeline template '{tpl_name}' is not one of the kit's ({', '.join(kit.get('pipelines') or {})})")
+    if problems:
+        raise ForgeError("the draft was not usable: " + "; ".join(problems))
+    # replace an earlier draft of this iteration
+    for old in it.get("requirements") or []:
+        if os.path.exists(L.path_of(old)):
+            os.remove(L.path_of(old))
+    for old in it.get("decisions") or []:
+        d = L.get(old, {})
+        if d.get("kind") != "warning" and os.path.exists(L.path_of(old)):
+            os.remove(L.path_of(old))
+    req_ids = []
+    for r in data["requirements"]:
+        rid = L.next_id("req")
+        letters = iter(string.ascii_lowercase)
+        acc = [{"id": f"{rid}.{next(letters)}", "text": c["text"].strip(), "check": c.get("check", "test")}
+               for c in r.get("acceptance") or [] if (c.get("text") or "").strip()]
+        L.save({"id": rid, "title": r["title"][:80], "description": r.get("description", ""),
+                "acceptance": acc, "priority": r.get("priority", "must"), "status": "draft",
+                "version": it["version"], "iteration": iid, "drafted_by": "claude"})
+        req_ids.append(rid)
+    dec_ids = [d for d in it.get("decisions") or [] if L.get(d, {}).get("kind") == "warning"]
+    for d in data.get("decisions") or []:
+        did = L.next_id("dec")
+        kind = d.get("kind", "user")
+        opts = [{"key": o.get("key") or k, "name": o.get("name", ""), "summary": o.get("summary", ""),
+                 "pros": o.get("pros") or [], "cons": o.get("cons") or []}
+                for k, o in zip(string.ascii_uppercase, d.get("options") or [])]
+        keys = [o["key"] for o in opts]
+        dec = {"id": did, "title": d["title"][:80], "kind": kind, "version": it["version"], "iteration": iid,
+               "context": d.get("context", ""), "options": opts, "date": L.today()}
+        if kind == "implementation" and d.get("chosen") in keys and d.get("rationale"):
+            dec.update({"status": "decided", "chosen": d["chosen"], "rationale": d["rationale"], "decided_by": "claude"})
+        else:
+            dec.update({"kind": "user", "status": "open"})
+        L.save(dec)
+        dec_ids.append(did)
+    pid = f"PIPE-{iid}"
+    pipe = build_pipeline(pid, iid, tpl_name, tpl, data.get("pipeline") or {}, req_ids, kit)
+    L.dump_yaml(L.p("pipelines", pid + ".yaml"), pipe)
+    design = data.get("design") or {}
+    it.update({"title": (data.get("title") or it["title"])[:80], "requirements": req_ids, "decisions": dec_ids,
+               "design": {k: design.get(k) for k in ("summary", "approach", "diagram", "files", "tests") if design.get(k)},
+               "pipeline": pid, "step": "design"})
+    it.setdefault("tokens", {})["draft"] = L.add_usage((it.get("tokens") or {}).get("draft"), usage)
+    L.save(it)
+    rep = L.Report()
+    import kits
+    L.check_pipeline(rep, pid, kits.check_names())
+    L.ledger_commit(f"{iid} drafted: {len(req_ids)} requirement(s), {len(dec_ids)} decision(s), pipeline {tpl_name}")
+    return {"iteration": iid, "requirements": req_ids, "decisions": dec_ids, "pipeline": pid,
+            "check": rep.as_dict(), "usage": usage}
+
+
+def build_pipeline(pid, iid, tpl_name, tpl, overrides, req_ids, kit):
+    defaults = (L.config().get("defaults") or {}).get("agent") or {}
+    by_id = {a.get("id"): a for a in overrides.get("agents") or []}
+    agents = []
+    builders = [a for a in tpl.get("agents") or [] if a.get("role", "build") == "build"]
+    for a in tpl.get("agents") or []:
+        a = dict(a)
+        o = by_id.get(a["id"]) or {}
+        for k in ("owns", "instructions", "model", "effort", "assignee"):
+            if o.get(k):
+                a[k] = o[k]
+        a.setdefault("model", defaults.get("model", "sonnet"))
+        a.setdefault("effort", defaults.get("effort", "medium"))
+        if o.get("requirements"):
+            a["requirements"] = [req_ids[i - 1] for i in o["requirements"] if 0 < i <= len(req_ids)]
+        elif a.get("role", "build") == "tests" or len(builders) == 1:
+            a["requirements"] = list(req_ids)
+        else:
+            a["requirements"] = [r for i, r in enumerate(req_ids) if builders[i % len(builders)]["id"] == a["id"]]
+        agents.append(a)
+    agent_reqs = {a["id"]: a.get("requirements") or [] for a in agents}
+    checks = []
+    for c in tpl.get("checks") or []:
+        c = dict(c)
+        crit = [(x["id"], x.get("check")) for r in agent_reqs.get(c.get("feeds"), []) for x in L.get(r).get("acceptance") or []]
+        c["criteria"] = [i for i, ch in crit if ch == "test"] if c.get("kind") == "script" else [i for i, _ in crit]
+        checks.append(c)
+    review = [x["id"] for r in req_ids for x in L.get(r).get("acceptance") or [] if x.get("check") == "review"]
+    if review:
+        rd = (L.config().get("defaults") or {}).get("review") or {}
+        feeds = next((a["id"] for a in agents if a.get("role", "build") == "build"), None)
+        checks.append({"id": f"CHK-{len(checks) + 1}", "name": "Review", "kind": "review", "feeds": feeds,
+                       "criteria": review, "model": rd.get("model", "haiku"), "effort": rd.get("effort", "low")})
+    return {"id": pid, "iteration": iid, "template": tpl_name, "agents": agents, "checks": checks}
+
+
+def approve(iid):
+    it = L.get(iid)
+    if it.get("step") != "design":
+        raise ForgeError(f"{iid} is at step {it.get('step')}; only a drafted design can be approved")
+    open_user = [d for d in it.get("decisions") or [] if L.get(d, {}).get("status") == "open"
+                 and L.get(d, {}).get("kind") == "user"]
+    if open_user:
+        raise ForgeError(f"decide {', '.join(open_user)} first (`forge.py decide DEC-… <option> --why …`)")
+    rep = L.Report()
+    import kits
+    L.check_pipeline(rep, it["pipeline"], kits.check_names())
+    if rep.errors:
+        raise ForgeError("the pipeline has errors: " + "; ".join(rep.errors))
+    for r in it.get("requirements") or []:
+        req = L.get(r)
+        req["status"] = "approved"
+        L.save(req)
+    it["step"] = "build"
+    it.setdefault("dates", {})["approved"] = L.today()
+    L.save(it)
+    L.ledger_commit(f"{iid} design approved")
+    return it
+
+
+def answer(iid, qid, text):
+    it = L.get(iid)
+    q = next((q for q in it.get("questions") or [] if q.get("id") == qid), None)
+    if not q:
+        raise ForgeError(f"{iid} has no question {qid}")
+    if not (text or "").strip():
+        raise ForgeError("the answer is empty")
+    q["answer"] = text.strip()
+    q["answered"] = L.now()
+    L.save(it)
+    others = [x for x in it.get("questions") or [] if x.get("agent") == q["agent"] and x.get("run") == q.get("run")
+              and not x.get("answer")]
+    if not others and q.get("run"):
+        L.emit(q["run"], "agent_unblocked", agent=q["agent"], question=qid)
+    L.ledger_commit(f"{iid} {qid} answered")
+    return q
+
+
+def validate(iid, ok=False, issue=None, note=None, merge=True):
+    it = L.get(iid)
+    if it.get("step") != "validate":
+        raise ForgeError(f"{iid} is at step {it.get('step')}, not waiting for validation")
+    if issue:
+        xid = L.next_id("issue")
+        L.save({"id": xid, "iteration": iid, "version": it["version"], "text": issue.strip(), "status": "open",
+                "date": L.today()})
+        it.setdefault("issues", []).append(xid)
+        L.save(it)
+        L.ledger_commit(f"{xid} reported on {iid}")
+        return {"issue": xid}
+    if not ok:
+        raise ForgeError("say --ok or --issue \"what is wrong\"")
+    run = (it.get("runs") or [None])[-1]
+    meta = L.load_yaml(os.path.join(L.run_dir(run), "run.yaml")) if run else {}
+    commit = None
+    if merge and (meta.get("integration") or {}).get("branch"):
+        commit = merge_into_product(it, meta)
+    it["verdict"] = {"ok": True, "by": "user", "date": L.today(), "note": note}
+    it["step"] = "review"
+    if commit:
+        it.setdefault("commits", []).append(commit)
+    L.save(it)
+    for x in it.get("fixes") or []:
+        iss = L.get(x, {})
+        if iss:
+            iss["status"] = "fixed"
+            L.save(iss)
+    L.ledger_commit(f"{iid} accepted by the user" + (f"; product at {commit[:10]}" if commit else ""))
+    return {"commit": commit}
+
+
+def merge_into_product(it, meta):
+    dirty = [x for x in (L.git("status", "--porcelain") or "").splitlines() if x.strip()]
+    if dirty:
+        raise ForgeError("the product folder has uncommitted changes; commit or stash them before accepting")
+    branch = meta["integration"]["branch"]
+    ok, outp = L.git_ok("merge", "--no-ff", "-m", it["title"], branch)
+    if not ok:
+        L.git_ok("merge", "--abort")
+        raise ForgeError(f"could not merge the work into your branch: {outp[-300:]}")
+    commit = L.product_head()
+    cleanup(meta)
+    return commit
+
+
+def cleanup(meta):
+    """Remove a finished run's worktrees and its forge/* branches from the product repository."""
+    run = meta["id"]
+    root = os.path.join(L.worktrees_root(), run)
+    if os.path.isdir(root):
+        for d in sorted(os.listdir(root)):
+            L.git("worktree", "remove", "--force", os.path.join(root, d))
+    L.git("worktree", "prune")
+    for b in (L.git("branch", "--list", f"forge/{run}/*", "--format=%(refname:short)") or "").splitlines():
+        if b.strip():
+            L.git("branch", "-D", b.strip())
+
+
+def review(iid):
+    """Claude explains what was built against the design, and updates the How it works docs."""
+    import kits
+    import runner
+    it = L.get(iid)
+    if it.get("step") != "review":
+        raise ForgeError(f"{iid} is at step {it.get('step')}; the review comes after you accept the build")
+    run = (it.get("runs") or [None])[-1]
+    reports = []
+    if run:
+        for f in sorted(os.listdir(os.path.join(L.run_dir(run), "results"))):
+            if f.endswith(".report.yaml"):
+                r = L.load_yaml(os.path.join(L.run_dir(run), "results", f))
+                if r.get("explanation") or r.get("notes"):
+                    reports.append(f"### {f.split('-loop')[0]}\n{r.get('explanation') or r.get('notes')}")
+    base = L.load_yaml(os.path.join(L.run_dir(run), "run.yaml"))["commits"]["base"] if run else None
+    stat = L.git("diff", "--stat", base, it["commits"][-1]) if base and it.get("commits") else ""
+    idx = L.load_yaml(L.p("docs", "index.yaml")) if os.path.exists(L.p("docs", "index.yaml")) else {"blocks": [], "edges": []}
+    kit = kits.load()
+    prompt = runner.render("explain-prompt.md", {
+        "project": project_brief(kit), "design": fmt_design(it),
+        "requirements": "\n".join(fmt_req(L.get(r)) for r in it.get("requirements") or []),
+        "reports": "\n\n".join(reports) or "(the builders left no explanation)", "diffstat": stat or "(no diff)",
+        "blocks": json.dumps(idx.get("blocks") or [], ensure_ascii=False)[:4000],
+        "depth": L.depth_for(kit.get("area")), "explain_with": "; ".join(kit.get("explain_with") or [])})
+    schema = {"type": "object", "required": ["explanation", "blocks"], "properties": {
+        "explanation": {"type": "string"}, "deviations": {"type": "array", "items": {"type": "string"}},
+        "blocks": {"type": "array", "items": {"type": "object", "required": ["id", "name", "summary", "doc"], "properties": {
+            "id": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}}, "doc": {"type": "string"}}}},
+        "edges": {"type": "array", "items": {"type": "object", "properties": {
+            "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}}}}}
+    d = (L.config().get("defaults") or {}).get("review") or {"model": "haiku", "effort": "low"}
+    data, usage, _ = runner.claude_once(prompt, d.get("model", "haiku"), d.get("effort", "low"), schema=schema)
+    return apply_review(iid, data, usage)
+
+
+def apply_review(iid, data, usage):
+    it = L.get(iid)
+    idx = L.load_yaml(L.p("docs", "index.yaml")) if os.path.exists(L.p("docs", "index.yaml")) else {}
+    blocks = {b["id"]: b for b in idx.get("blocks") or []}
+    for b in data.get("blocks") or []:
+        bid = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in b["id"].lower()).strip("-") or "block"
+        cur = blocks.get(bid, {"id": bid, "iterations": [], "decisions": []})
+        cur.update({"name": b["name"][:60], "summary": b["summary"][:300], "files": b.get("files") or cur.get("files") or [],
+                    "doc": f"{bid}.md"})
+        cur["iterations"] = sorted(set(cur.get("iterations") or []) | {iid})
+        cur["decisions"] = sorted(set(cur.get("decisions") or []) | {d for d in it.get("decisions") or []
+                                                                    if L.get(d, {}).get("status") == "decided"})
+        blocks[bid] = cur
+        with open(L.p("docs", f"{bid}.md"), "w", encoding="utf-8") as fh:
+            fh.write(b["doc"].strip() + "\n")
+    edges = {(e["from"], e["to"]): e for e in idx.get("edges") or []}
+    for e in data.get("edges") or []:
+        if e.get("from") in blocks and e.get("to") in blocks:
+            edges[(e["from"], e["to"])] = {"from": e["from"], "to": e["to"], "label": e.get("label", "")}
+    L.dump_yaml(L.p("docs", "index.yaml"), {"blocks": list(blocks.values()), "edges": list(edges.values())})
+    it["explanation"] = data.get("explanation", "")
+    it["deviations"] = data.get("deviations") or []
+    it["step"] = "done"
+    it.setdefault("tokens", {})["review"] = L.add_usage((it.get("tokens") or {}).get("review"), usage)
+    it.setdefault("dates", {})["done"] = L.today()
+    L.save(it)
+    L.ledger_commit(f"{iid} reviewed and documented")
+    return {"iteration": iid, "blocks": sorted(blocks), "usage": usage}
+
+
+def drop(iid, reason):
+    it = L.get(iid)
+    it["step"] = "dropped"
+    it["dropped_reason"] = reason
+    L.save(it)
+    for r in it.get("requirements") or []:
+        req = L.get(r, {})
+        if req:
+            req["status"] = "dropped"
+            L.save(req)
+    L.ledger_commit(f"{iid} dropped")
+
+
+# ---------------------------------------------------------------- CLI
+def cmd_it(a):
+    L.need_ledger()
+    if a.sub == "new":
+        it = new(a.description, a.title, a.fix or None)
+        print(f"{it['id']} created at step spec: draft it with `forge.py it draft {it['id']}`")
+    elif a.sub == "draft":
+        if a.from_file:
+            import kits
+            data = json.load(open(a.from_file))
+            res = apply_draft(a.id, data, {}, kits.load())
+        else:
+            res = draft(a.id)
+        print(f"{a.id} drafted: requirements {', '.join(res['requirements'])} · decisions "
+              f"{', '.join(res['decisions']) or 'none'} · {res['pipeline']}")
+        for e in res["check"]["errors"]:
+            print(f"  🔴 {e}")
+        for w in res["check"]["warnings"]:
+            print(f"  🟡 {w}")
+        print(f"Review it, decide any open decisions, then `forge.py it approve {a.id}`")
+    elif a.sub == "approve":
+        approve(a.id)
+        print(f"{a.id} approved: build it with `forge.py run exec {a.id}`")
+    elif a.sub == "answer":
+        answer(a.id, a.question, a.text)
+        print(f"{a.question} answered; resume with `forge.py run exec --resume {a.id}`")
+    elif a.sub == "validate":
+        res = validate(a.id, ok=a.ok, issue=a.issue, note=a.note, merge=not a.no_merge)
+        if res.get("issue"):
+            print(f"{res['issue']} recorded; plan a fix with `forge.py it new \"…\" --fix {res['issue']}`")
+        else:
+            print(f"{a.id} accepted" + (f"; merged into your branch at {res['commit'][:10]}" if res.get("commit") else "")
+                  + f". Next: `forge.py it review {a.id}`")
+    elif a.sub == "review":
+        if a.from_file:
+            res = apply_review(a.id, json.load(open(a.from_file)), {})
+        else:
+            res = review(a.id)
+        print(f"{a.id} done; documented blocks: {', '.join(res['blocks'])}")
+    elif a.sub == "drop":
+        drop(a.id, a.reason)
+        print(f"{a.id} dropped")
+    elif a.sub in ("show", "list"):
+        if a.sub == "list":
+            rows = [{k: x.get(k) for k in ("id", "version", "title", "step")} for x in L.entities("iterations").values()]
+            if a.json:
+                print(json.dumps(rows, indent=1))
+            else:
+                for r in rows:
+                    print(f"{r['id']} {r['version']} · {r['step']:<8} · {r['title']}")
+            return
+        it = L.get(a.id)
+        if a.json:
+            print(json.dumps(it, indent=1, default=str, ensure_ascii=False))
+            return
+        print(f"{it['id']} · {it.get('title')} · step {it.get('step')}")
+        for r in it.get("requirements") or []:
+            print(fmt_req(L.get(r)))
+        print(fmt_design(it))
+
+
+def register(sub):
+    i = sub.add_parser("it", help="iterations: new, draft, approve, answer, validate, review, drop, show, list") \
+        .add_subparsers(dest="sub", required=True)
+    s = i.add_parser("new")
+    s.add_argument("description")
+    s.add_argument("--title")
+    s.add_argument("--fix", action="append", help="ISS-NNN this iteration fixes")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("draft", help="Claude drafts requirement, design, decisions and pipeline")
+    s.add_argument("id")
+    s.add_argument("--from-file", help="(tests/demo) apply a draft JSON instead of calling Claude")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("approve")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("answer")
+    s.add_argument("id")
+    s.add_argument("question")
+    s.add_argument("text")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("validate")
+    s.add_argument("id")
+    s.add_argument("--ok", action="store_true")
+    s.add_argument("--issue")
+    s.add_argument("--note")
+    s.add_argument("--no-merge", action="store_true", help="accept without merging into the product branch")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("review", help="Claude explains the build and updates How it works")
+    s.add_argument("id")
+    s.add_argument("--from-file")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("drop")
+    s.add_argument("id")
+    s.add_argument("--reason", required=True)
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("show")
+    s.add_argument("id")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_it)
+    s = i.add_parser("list")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_it)
