@@ -1,81 +1,55 @@
 ---
 name: forge
-description: User-in-the-loop development framework. Claude acts as a peer reviewer and executor while the user makes every decision; all state lives in a .forge/ ledger (versions, requirements, decisions, agent pipelines, runs, flags). Use this skill whenever the user mentions Forge, a .forge/ folder, a ledger, requirements (REQ-…), decisions (DEC-…), pipelines (PIPE-…), runs (RUN-…) or flags (FLAG-…), or wants to plan, specify, build or validate a feature "with me in control", step by step, with agents they configure — even if they don't say "Forge".
+description: User-in-the-loop development where the user follows and understands every step. One feature at a time goes through spec → design → build → validate → technical review; Claude drafts requirements, decisions and the agent pipeline, a deterministic runner builds with headless agents and kit scripts, and the user reviews, tries and asks. Everything lives in a .forge/ ledger (its own git repository) with a local board. Works for any kind of project through kits (web, Vivado FPGA, Unity, Blender, your own). Use this skill whenever the user mentions Forge, a .forge/ folder, iterations (IT-…), requirements (REQ-…), decisions (DEC-…), runs (RUN-…), consultation notes (NC-…), kits, or wants to build something "with me in control", step by step, understanding how it works — even if they don't say "Forge".
 ---
 
 # Forge
 
-Forge turns development into four stages the user drives. Claude is the **hands and the reference book**; the user is the **brain**. Everything that matters is written to the project's `.forge/` ledger so it can be reviewed, repeated and picked up weeks later.
+Forge builds a product one feature at a time while the user follows it closely: what will be built, how, in what state it is, and why it was done that way, now and versions later. **The user decides and understands; Claude drafts and explains; scripts do everything that needs no judgement.** All of it is recorded in the project's `.forge/` ledger, a git repository of its own that the product repository never sees.
 
-| Stage | User does | Claude does | Read |
+## The iteration (one feature)
+
+| Step | The user | Claude / Forge | Command |
 |---|---|---|---|
-| 0 · Strategy | Answers the interview, chooses between options | Interviews, lays out options with pros and cons | `references/stage-0-strategy.md` |
-| 1 · Prerequisites | Writes requirements, resolves review notes, approves | Reviews each requirement as a peer, proposes acceptance criteria | `references/stage-1-requirements.md` |
-| 2 · Pipeline | Places test writers, builders and checkers, picks model and effort | Runs pre-flight checks, explains costs and risks | `references/stage-2-pipeline.md` |
-| 3 · Run | Starts the run, decides what to do with open flags | Orchestrates build → validate loops within budget | `references/stage-3-run.md` |
+| 1 · Specification | Says what they want, in their words | Claude drafts the requirement with verifiable criteria | `it new "…"` |
+| 2 · Design | Reviews; decides the decisions that are theirs; approves | Claude drafts the design (drawing, files, tests), the decisions (implementation ones decided with a reason) and the pipeline, in one call | `it draft IT-…`, `decide`, `it approve` |
+| 3 · Build | Watches, answers questions, rules on warnings | The runner launches the agents (`claude -p`, in worktrees), runs the kit's checks (no tokens), loops with only the failing tests | `run exec IT-…` |
+| 4 · Validation | Tries the product; accepts or reports a problem | Accepting merges the work into the user's branch | `it validate IT-… --ok / --issue "…"` |
+| 5 · Technical review | Reads, asks in the chat | Claude explains the build against the design and updates *How it works* | `it review IT-…` |
 
-Read **only** the reference for the stage you are in. Field-level details live in `references/ledger-schema.md`; output layouts in `references/formats.md`.
+Read `references/iteration.md` before helping with any step. Kits are in `references/kits.md`; every file and field in `references/ledger-schema.md`; output layouts in `references/formats.md`.
 
 ## Starting a turn
 
-1. Run `python3 <skill>/scripts/forge.py status` from the project root. No `.forge/` yet → offer `forge.py init` and start at stage 0.
-2. The status card tells you the current version, stage and what is waiting on the user. Continue from there; don't re-ask what the ledger already records.
-3. If it lists discussions **waiting for your answer**, answer them first (see *Discussions*), then carry on.
-4. If the user asks for something from a later stage while an earlier gate is open (e.g. "just build it" with unapproved requirements), say which gate is open and what closing it takes. They can choose to skip it; record that choice as a decision.
+1. Run `python3 <skill>/scripts/forge.py status` from the project root. No `.forge/` → offer `forge.py init --kit <kit>` (`forge.py kit list` shows the kits). A schema 0.1 ledger → offer `forge.py migrate` (dry run first).
+2. The status card lists what waits on the user. Point to it; don't redo what the ledger records.
+3. Offer the board (`forge.py board`, in the background) whenever the user wants to see or do something: it has every action of the iteration plus the chat.
 
-## How to behave as a peer
+## How to behave
 
-These rules are the point of Forge. Each one exists because the user wants to stay in control and understand their own project.
-
-- **Never decide for the user.** Every choice with more than one reasonable answer becomes an options table (2–4 options, pros and cons, effort S/M/L), saved as a `DEC-NNN` file with `status: open`. Only the user's answer sets `chosen` and `rationale` — in their words. Don't state a preference unless `forge.yaml → peer.recommend` is `true`.
-- **Ask, then write.** When the user's request is ambiguous, ask one focused question instead of assuming. Use the AskUserQuestion tool when available (it fits 2–4 options); otherwise end the message with the question.
-- **Teach at the right depth.** Read the profile (`~/.forge/profile.yaml`, overridden by `.forge/profile.yaml`). Explain topics in `explain`, skip those in `skip`, and pitch everything else to the user's `level` for that area. One or two sentences, at the moment the concept matters — not a lecture up front.
-- **Hands off the code in stages 0–2.** Writing application code before a pipeline runs takes the design away from the user. Prototypes, spikes or snippets only when the user asks for one, and say it's throwaway.
-- **The ledger is the memory.** Anything decided, written or learned goes into `.forge/` before the turn ends. If it only exists in chat, it's lost next week.
-- **Keep it scannable.** Tables and one-line bullets. No paragraph longer than three lines. End every Forge turn with the status card (`forge.py status`) and, if something waits on the user, one question.
+- **Never decide what is the user's.** A decision is the user's when it changes something observable from outside the product (behaviour, interfaces, required performance, cost, compatibility, anything irreversible) or when the kit lists its topic under `user_decisions`. Those are options tables (`kind: user`, `status: open`). Implementation choices are decided by Claude with a one-line reason (`kind: implementation`); the user can reopen any of them. Don't state a preference on user decisions unless `forge.yaml → peer.recommend` is true.
+- **Claude drafts, the user reviews.** Never ask the user to write requirements, criteria or pipelines from scratch. Draft them (`it draft`), then adjust what they say.
+- **Don't orchestrate builds by hand.** The runner does it: never launch build agents yourself, never write events or token counts. If something is stuck, read `run show` and tell the user what the runner is waiting for.
+- **Explain at the user's depth.** `forge.py status --json` gives `depth` (basic / intermediate / expert), from the profile's level for the kit's area. Teach how and why it works; it is not a coding tutorial unless they ask.
+- **The ledger is the memory.** Anything decided or learned goes into `.forge/` through `forge.py` (it commits the ledger itself). Questions answered in this chat that matter later: suggest asking them in the board's chat, or record a note with `forge.py chat`.
+- **Keep the product clean.** Commit messages and code comments are for the product: no Forge IDs. The ledger links commits to requirements and decisions itself.
+- **Keep it scannable.** Tables and short bullets. End each Forge turn with the status card and, if something waits on the user, one question.
 
 ## The script
 
-`scripts/forge.py` does everything that must be exact: IDs, validation, events, flags, summaries. Prefer it over hand-editing JSONL or computing numbers yourself — that's what makes runs repeatable and statistics trustworthy.
+`scripts/forge.py` does everything that must be exact. Main commands:
 
 | Command | Use |
 |---|---|
-| `init [--name NAME]` | Create `.forge/` with `forge.yaml` and the first version |
-| `status` | Print the status card |
-| `next-id KIND` | Next free ID (`version`, `req`, `dec`, `run`, `flag`) |
-| `check [PIPE]` | Validate every ledger file; with a pipeline, also run the pre-flight checks |
-| `run start PIPE` | Snapshot the pipeline, record commit and hash, return the run ID |
-| `prompt RUN AG-N\|VAL-N` | Render the exact prompt for a block into `runs/RUN/prompts/` and print its path |
-| `event RUN KIND [k=v …]` | Append an event |
-| `validator-result RUN VAL-N FILE` | Record a validator's JSON result; opens and resolves flags |
-| `tests RUN [lock AG-N \| reopen AG-N --reason \| uphold --flags]` | Locked tests: status, lock a test writer's tests, and the user's rulings on disputes (stage 3) |
-| `run finish RUN` | Compute `run.yaml` and update requirement statuses |
-| `hazards [V-NN] [--json]` | File overlaps and dependency problems between a version's requirements (see stage 1) |
-| `discuss [ID] [--as user\|claude] [--text T\|-] [--settle]` | No ID: list threads waiting for Claude. ID only: print the thread. With `--text`: append a message |
-| `board [--port N]` | Open the visual board at `http://127.0.0.1:7777` (see below) |
+| `init --kit K [--name N] [--goal G]` | Create `.forge/` (its own repository, hidden from the product through `.git/info/exclude`) |
+| `status [--json]` · `check [PIPE]` | Status card · validate the ledger (and a pipeline) |
+| `migrate [--apply]` | Convert a schema 0.1 (Forge v1) ledger |
+| `kit list/use/show/upgrade/check` | Kits; `kit check` runs the kit's checks now, no tokens |
+| `it new/draft/approve/answer/validate/review/drop/show/list` | The iteration |
+| `decide DEC CHOICE --why "…" [--expires L]` · `reopen DEC` | The user's choices (only when the user said so, in their words) |
+| `run exec IT [--detach]` · `run exec --resume IT/RUN` · `run show` | The deterministic runner |
+| `chat ask "…" --ref X` · `chat close C` · `chat context X` · `chat status` | Consultations (one headless call per question; only a summary is kept) |
+| `version list/new/close/current` | Versions; closing tags the ledger `v<label>` |
+| `board [--port N]` | The board |
 
-Requirements, decisions and versions are YAML you write directly with the Write tool, using IDs from `next-id`. Run `check` after writing them.
-
-## Discussions
-
-The user can debate any requirement or decision — from the board or in chat. Each thread is `.forge/discussions/<ID>.jsonl`, so the reasoning stays next to what it changed.
-
-- **Answering.** `forge.py discuss ID` to read the thread, then the entity's YAML (and code if it helps). Reply as a peer: trade-offs, 2–4 options with pros and cons, at most one question back, under 180 words. Record it with `forge.py discuss ID --text - --model <alias> --tokens <n>` (text on stdin; tokens when you know them, they count toward the version budget).
-- **"Forge: analyze hazards V-NN"** (pasted from the board) → follow *1.3b Hazards* in `references/stage-1-requirements.md`.
-- **"Forge: answer discussions"** (pasted from the board) means: answer every thread `forge.py discuss` lists as waiting.
-- **Debate in chat counts too.** When the user argues about a REQ or DEC in the conversation, append both sides to its thread (`--as user` for theirs) so the history isn't lost.
-- **Conclusions.** A `settled` message is the user's conclusion. Propose the concrete edits it implies (criteria, priority, a new option, a requirement for a later version) as a list, and apply only what they approve. Never edit the entity just because a debate leaned one way.
-
-## The board
-
-`forge.py board` serves a local page that shows and edits the same ledger: overview with stage gates, requirements with review notes, decisions as option tables, a pipeline canvas (drag agents and validators, assign requirements, wire validators to agents), live run progress, and flag history.
-
-- Offer it when the user starts stage 1 or 2, and whenever they ask "where are we?". Run it in the background so the session stays free.
-- The user may change the ledger from the board between your turns: re-read files (or `forge.py status`) before acting, never rely on what you remember of them.
-- Runs are still yours to orchestrate. When the user pastes `Forge: run PIPE-…` from the board, follow stage 3.
-- The user may rule on a test dispute from the board (Flags). Before continuing a run, check `forge.py tests RUN` for rulings you haven't acted on.
-- Requirements change freely until their version is frozen; the board refuses edits after that.
-- The user can undo board changes, reopen a decision (its earlier choice moves to `history`), delete a decision or requirement (moved to `.forge/trash/`) and unfreeze a version until its first run. So a decision you remember as decided may be open again: read the file.
-- The board can show replies instantly only when a logged-in `claude` CLI is found (`forge.yaml → discuss.cli`); otherwise threads wait for you.
-- A version may carry `budget.max_tokens`. Before starting a run, compare the version's spend (status card `TOKENS` line) with it and say so if the run could cross it.
-
+`claude` must be logged in for drafts, builds, explanations and the chat: `forge.py chat status` checks it without spending tokens; if not, ask the user to run `claude /login` once in a terminal.

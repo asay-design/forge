@@ -1,0 +1,49 @@
+# The iteration
+
+One feature, five steps. Each step leaves something in the ledger; nothing moves on without the user.
+
+## 1 · Specification
+
+- The user describes the feature (`forge.py it new "…"`, or *Next feature* on the board). Keep their words: they go into `description`.
+- A problem they found becomes an issue (`ISS-…`); its fix is an iteration with `--fix ISS-…`.
+
+## 2 · Design
+
+- `forge.py it draft IT-…` makes one headless call (model `defaults.draft`) with a context pack Forge builds itself: kit, profile depth, version goal, requirements so far, the *How it works* digest, the product's file list, the issues it fixes. The answer is validated against a schema and written into the ledger:
+  - requirement(s) with criteria marked `test`, `manual` or `review`;
+  - the design: summary, approach, a diagram (nodes and edges), files, planned test names;
+  - decisions: `user` ones open, `implementation` ones decided with a reason;
+  - the pipeline, from one of the kit's templates (`pipelines/PIPE-IT-NNN.yaml`).
+- In a chat session you may help the user read the draft. If they want changes, edit through the board or adjust the YAML, then run `forge.py check PIPE-IT-NNN`. To redraft, run `it draft` again.
+- The user decides open decisions (`forge.py decide DEC-… KEY --why "their words"`). Only record what they said.
+- `forge.py it approve IT-…` (or *Approve and build*): requirements become approved, the step becomes build.
+
+## 3 · Build (the runner)
+
+`forge.py run exec IT-…` (the board starts it in the background). The runner:
+
+- walks the pipeline: an agent starts when the agents in its `after` are done; independent agents run in parallel;
+- gives each agent its own worktree (outside the product folder), branched from its predecessors' work;
+- launches `claude -p` with the block's model and effort, a prompt from `assets/`, and a PreToolUse hook (`forge.py guard`) that refuses writes outside `owns` (and builders' writes to the test writer's files). It also diffs afterwards and undoes anything that slipped through;
+- records live activity (`agent_activity`) and split token usage, and stops a block over `runner.block_token_cap`;
+- runs the checks that judge each builder: `script` checks run the kit's commands (no tokens) and map `test_REQ_NNN_x_…` names to criteria; `review` checks ask a small model;
+- loops a builder with only what failed, resuming its session;
+- turns every new tool warning into an open `warning` decision (accept with a reason, or fix);
+- pauses (`waiting_on_user`) when an agent asks a question or the next block would cross the iteration or version budget;
+- at the end merges all branches into `forge/RUN-NNNN/integration` and moves the iteration to validation.
+
+Resume after an answer, a budget change or a crash: `forge.py run exec --resume IT-…`.
+
+## 4 · Validation
+
+- The user tries the build (the integration worktree path is on the board; the kit's `validation_media` says how).
+- `--ok` merges the integration branch into their current branch (which must be clean) with the iteration's title as the message, then deletes the run's branches and worktrees.
+- `--issue "…"` records `ISS-…`; a fix iteration follows.
+
+## 5 · Technical review
+
+`forge.py it review IT-…` (the board starts it after accepting): one call (model `defaults.review`) with the design, the builders' own explanations (they write them while their context is cached) and the diff summary. It writes the iteration's `explanation` and `deviations`, and updates `docs/index.yaml` and `docs/<block>.md`. The user asks anything in the chat.
+
+## The chat
+
+One chat per project. Every *Ask* button on the board opens it with that element as context (`ref`). Each question is one headless call (model `defaults.chat`) with a context pack; follow-ups resume the session. Closing keeps only the summary as `NC-NNN`, linked to what it was about.

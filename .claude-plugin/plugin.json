@@ -1,5 +1,5 @@
 {
   "name": "forge",
-  "version": "0.1.0",
-  "description": "User-in-the-loop development: strategy, requirements, agent pipelines and validation loops tracked in a .forge/ ledger."
+  "version": "0.2.0",
+  "description": "User-in-the-loop development: one feature at a time through spec, design, build, validate and review; Claude drafts and explains, a deterministic runner builds, the user decides and follows every step. Kits for web, Vivado, Unity and Blender."
 }
