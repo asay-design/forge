@@ -408,6 +408,12 @@ def usage_import(b):
         return {"changed": usage.import_sessions()}
 
 
+def issue_close(b):
+    need(b, "id", "reason")
+    L.close_issue(b["id"], b["reason"])
+    return {}
+
+
 def withdraw(b):
     need(b, "id", "reason")
     L.withdraw_decision(b["id"], b["reason"])
@@ -615,7 +621,7 @@ POSTS = {
     "/api/it/new": it_new, "/api/it/draft": it_draft, "/api/it/approve": it_approve, "/api/it/answer": it_answer,
     "/api/it/validate": it_validate, "/api/it/review": it_review, "/api/it/drop": it_drop,
     "/api/run/start": run_start, "/api/run/resume": run_resume, "/api/it/rebuild": it_rebuild,
-    "/api/try/start": try_start, "/api/try/stop": try_stop, "/api/withdraw": withdraw, "/api/usage/import": usage_import,
+    "/api/try/start": try_start, "/api/try/stop": try_stop, "/api/withdraw": withdraw, "/api/issue/close": issue_close, "/api/usage/import": usage_import,
     "/api/chat/apply": chat_apply, "/api/chat/discard": chat_discard,
     "/api/knowledge/edit": knowledge_edit, "/api/knowledge/delete": knowledge_delete,
     "/api/decide": decide, "/api/reopen": reopen,

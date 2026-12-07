@@ -813,6 +813,19 @@ def withdraw_decision(did, reason, by="user"):
     return d
 
 
+def close_issue(xid, reason, by="user"):
+    """An issue that will not be fixed (not a defect, or no longer wanted): kept with why, no longer waiting."""
+    x = get(xid)
+    if x.get("status") in ("fixed", "wontfix"):
+        raise ForgeError(f"{xid} is already {x['status']}")
+    if not (reason or "").strip():
+        raise ForgeError("say why it is closed")
+    x.update({"status": "wontfix", "closed": {"reason": reason.strip(), "by": by, "date": today()}})
+    save(x)
+    ledger_commit(f"{xid} closed: {reason.strip()[:80]}")
+    return x
+
+
 def pending_builds(version=None):
     """Iterations built and waiting for the user's validation, oldest first: their code lives only in the
     run's integration branch until accepted. Each new build of the version is stacked on the last one."""

@@ -94,3 +94,19 @@ def test_redraft_never_reuses_ids_and_keeps_the_users_decisions(env):
     assert y(env, "decisions", "DEC-002.yaml")["decided_by"] == "user"
     assert os.path.exists(env.path(".forge", "trash", "requirements", "REQ-001.yaml"))
     assert env.forge("check").returncode == 0
+
+
+def test_dropping_a_fix_reopens_its_issue_which_can_be_closed(env):
+    setup(env)
+    import yaml as _y
+    os.makedirs(env.path(".forge", "issues"), exist_ok=True)
+    _y.safe_dump({"id": "ISS-001", "iteration": "IT-001", "version": "V-01", "text": "panel missing", "status": "open",
+                  "date": "2026-12-07"}, open(env.path(".forge", "issues", "ISS-001.yaml"), "w"))
+    env.forge("it", "new", "Fix the panel", "--fix", "ISS-001")
+    assert y(env, "issues", "ISS-001.yaml")["status"] == "planned"
+    env.forge("it", "drop", "IT-002", "--reason", "not a defect")
+    assert y(env, "issues", "ISS-001.yaml")["status"] == "open"
+    env.forge("issue", "close", "ISS-001", "--reason", "tried the wrong folder")
+    x = y(env, "issues", "ISS-001.yaml")
+    assert x["status"] == "wontfix" and x["closed"]["reason"] == "tried the wrong folder"
+    assert env.forge("check").returncode == 0

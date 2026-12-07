@@ -170,7 +170,8 @@ function actionRow(a) {
   }
   if (a.kind === 'issue') {
     return row(`${a.ref} · ${a.text}`, h('button', { class: 'btn sm', onclick: () =>
-      api('/api/it/new', { description: `Fix: ${a.text}`, title: `Fix ${a.ref}`, fix: [a.ref] }, 'Fix iteration created; Claude is drafting it') }, 'Plan a fix'));
+      api('/api/it/new', { description: `Fix: ${a.text}`, title: `Fix ${a.ref}`, fix: [a.ref] }, 'Fix iteration created; Claude is drafting it') }, 'Plan a fix'),
+      h('button', { class: 'btn sm ghost', onclick: () => { UI.version = D().issues[a.ref]?.version || UI.version; location.hash = 'plan'; } }, 'Not a problem…'));
   }
   return row(`${a.ref} · ${a.text}`, a.action === 'resume' ? h('button', { class: 'btn sm', onclick: () => api('/api/run/resume', { run: a.ref }, 'Resumed') }, 'Resume') : null);
 }
@@ -224,7 +225,13 @@ function issuesList() {
   if (!iss.length) return null;
   return h('div', { class: 'mt' }, h('div', { class: 'subhead' }, 'Issues'), iss.map((x) => h('div', { class: 'li' },
     h('div', { class: 'row' }, h('span', { class: 'mono small' }, x.id), h('div', { class: 'grow' }), chip(x.status === 'open' ? 'warn' : x.status === 'fixed' ? 'pass' : 'idle', x.status)),
-    h('div', { class: 'small' }, x.text))));
+    h('div', { class: 'small' }, x.text),
+    x.closed ? h('div', { class: 'small muted' }, `Closed: ${x.closed.reason}`) : null,
+    ['open', 'planned'].includes(x.status) ? h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn sm ghost', onclick: () => {
+      const r = h('input', { class: 'input', placeholder: 'Why it will not be fixed' });
+      modal(`Close ${x.id}?`, [h('p', null, 'It stays in the record with your reason and stops waiting for a fix. Nothing is deleted.'), r],
+        (close) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/issue/close', { id: x.id, reason: r.value }, 'Closed')) close(); } }, 'Close it')]);
+    } }, 'Not a problem')) : null)));
 }
 
 function iterationDetail(it) {

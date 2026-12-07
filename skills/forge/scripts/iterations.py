@@ -538,6 +538,12 @@ def drop(iid, reason):
                          f"{on_top[0]} first")
     it["step"] = "dropped"
     it["dropped_reason"] = reason
+    for xid in it.get("fixes") or []:  # the issue it was going to fix waits again (or the user closes it)
+        iss = L.get(xid, {})
+        if iss.get("status") == "planned" and iss.get("fixed_by") == iid:
+            iss.update({"status": "open", "fixed_by": None})
+            iss.setdefault("history", []).append({"planned_in": iid, "dropped": L.today()})
+            L.save(iss)
     for did in it.get("decisions") or []:  # what it asked the user no longer applies
         if L.get(did, {}).get("status") == "open":
             L.withdraw_decision(did, f"{iid} was dropped: {reason}", by="forge")

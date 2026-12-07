@@ -158,6 +158,12 @@ def cmd_version(a):
 
 
 # ---------------------------------------------------------------- decisions
+def cmd_issue(a):
+    L.need_ledger()
+    L.close_issue(a.id, a.reason)
+    print(f"{a.id} closed (kept in the record with your reason)")
+
+
 def cmd_withdraw(a):
     L.need_ledger()
     L.withdraw_decision(a.id, a.reason)
@@ -253,6 +259,12 @@ def build_parser():
     s.add_argument("--why", required=True)
     s.add_argument("--expires", help="for an accepted warning: the version label at which it must be looked at again")
     s.set_defaults(fn=cmd_decide)
+
+    s = sub.add_parser("issue", help="issues: close one that will not be fixed").add_subparsers(dest="sub", required=True)
+    s = s.add_parser("close")
+    s.add_argument("id")
+    s.add_argument("--reason", required=True)
+    s.set_defaults(fn=cmd_issue)
 
     s = sub.add_parser("withdraw", help="a decision that no longer applies (kept with the reason, no longer pending)")
     s.add_argument("id")
