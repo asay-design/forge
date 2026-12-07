@@ -106,6 +106,9 @@ def emit(line):
 
 
 def main():
+    if sys.argv[1:3] == ["auth", "status"]:
+        print(json.dumps({"loggedIn": not os.environ.get("FAKE_CLAUDE_LOGGED_OUT"), "authMethod": "fake"}))
+        return 0
     a = args_of(sys.argv[1:])
     prompt = sys.stdin.read()
     log = os.environ.get("FAKE_CLAUDE_LOG")
