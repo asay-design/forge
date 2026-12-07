@@ -36,7 +36,8 @@ pipelines:
       - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
     checks:
       - {id: CHK-1, name: Checks, kind: script, run: [checks], feeds: AG-1}
-try:   # Try it opens the build in Blender
+try:   # Try it and Run open the build or the version in Blender
+  label: Open in Blender
   commands:
     - {setting: blend_file, command: ["{blender}", "{settings.blend_file}"]}
     - {command: ["{blender}"]}

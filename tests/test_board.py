@@ -174,3 +174,24 @@ def test_try_it_values_and_issue_actions_from_the_board(board, env):
     st = board.req("GET", "/api/state")[1]
     assert st["issues"]["ISS-001"]["status"] == "open" and st["issues"]["ISS-001"]["attempts"][0]["still"] == "still there"
     assert board.req("POST", "/api/issue/confirm", {"id": "ISS-001"})[0] == 400
+
+
+def test_run_any_version_from_its_own_checkout(board, env):
+    """Run starts the product as a version left it, outside the project folder, with the kit's try command."""
+    import urllib.request
+    assert board.req("POST", "/api/kit/settings", {"settings": {"serve": "python3 -m http.server {port} --bind 127.0.0.1"}})[0] == 200
+    st = board.req("GET", "/api/state")[1]
+    assert st["kit"]["can_run"] is True and st["kit"]["run_label"]
+    with open(env.path("only-in-v1.txt"), "w") as fh:
+        fh.write("v1\n")
+    import subprocess
+    subprocess.run(["git", "add", "-A"], cwd=env.root, check=True)
+    subprocess.run(["git", "commit", "-qm", "v1 content"], cwd=env.root, check=True, env=env.env)
+    assert board.req("POST", "/api/version/close", {"force": True})[0] == 200
+    os.remove(env.path("only-in-v1.txt"))  # the project moves on; the closed version still has it
+    code, r = board.req("POST", "/api/try/start", {"version": "V-01"})
+    assert code == 200 and r["alive"] and r["commit"], r
+    assert not r["worktree"].startswith(env.root)
+    assert "only-in-v1.txt" in urllib.request.urlopen(r["url"], timeout=10).read().decode()
+    assert board.req("GET", "/api/state")[1]["tries"]["V-01"]["alive"]
+    assert board.req("POST", "/api/try/stop", {"id": "V-01"})[0] == 200

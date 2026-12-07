@@ -596,3 +596,5 @@ button.chip.active { background: var(--accent-wash); color: var(--accent); }
 @media (max-width: 900px) { .split.how { grid-template-columns: minmax(0, 1fr); } }
 .flow-more summary { cursor: pointer; color: var(--ink-2); font-size: 13px; padding: 6px 0; }
 .flow-more[open] summary { margin-bottom: 4px; }
+
+.run-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: 6px; animation: pulse 1.6s ease-in-out infinite; }

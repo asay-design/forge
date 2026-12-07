@@ -235,6 +235,31 @@ def product_head():
     return git("rev-parse", "HEAD")
 
 
+def version_commit(vid):
+    """The product as a version left it: the commit recorded when it closed, or what is accepted now for the open one."""
+    v = get(vid)
+    if v.get("product_commit"):
+        return v["product_commit"]
+    if v.get("status") in ("closed", "abandoned"):
+        raise ForgeError(f"{vid} closed without recording its product commit")
+    return product_head()
+
+
+def version_checkout(vid):
+    """A detached worktree of the product at a version, outside the project folder (kept until that commit changes)."""
+    commit = version_commit(vid)
+    path = os.path.join(worktrees_root(), "versions", vid)
+    if os.path.isdir(path):
+        if git("rev-parse", "HEAD", cwd=path) == commit:
+            return path, commit
+        git("worktree", "remove", "--force", path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ok, out = git_ok("worktree", "add", "--detach", path, commit)
+    if not ok:
+        raise ForgeError(f"could not check out {vid} at {commit[:10]}: {out[-200:]}")
+    return path, commit
+
+
 def product_toplevel():
     return git("rev-parse", "--show-toplevel")
 

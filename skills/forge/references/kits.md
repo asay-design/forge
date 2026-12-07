@@ -32,6 +32,7 @@ kits/_lib/                    # shared readers (JUnit/NUnit) and the result form
 | `needs_approval` | Steps that need the user's OK (programming a board, deploying) |
 | `weak_at` | Work Claude does poorly here; the draft suggests `assignee: user` |
 | `estimates` | Tokens per block type, used by the budget check |
+| `try` | `label`, `url` (with `{port}`), `commands` (first that applies: `setting`, `file`, `command`). The board uses it for Try it (a build waiting for validation, from its run worktree) and for Run (any version, from a detached checkout at the commit the version recorded on close). A kit without `try` has no Run button: for hardware flows (Vivado) what a version shipped is its reports and bitstream, not something to start |
 
 ## Readers
 

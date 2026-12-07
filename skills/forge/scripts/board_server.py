@@ -87,7 +87,8 @@ def kit_state():
             "templates": {n: t.get("description") for n, t in (k.get("pipelines") or {}).items()},
             "user_decisions": k.get("user_decisions") or [], "needs_approval": k.get("needs_approval") or [],
             "validation_media": k.get("validation_media") or [], "weak_at": k.get("weak_at") or [],
-            "settings": k.get("settings") or {}, "estimates": k.get("estimates") or {}, "upgrade": kits.upgrade_info()}
+            "settings": k.get("settings") or {}, "estimates": k.get("estimates") or {}, "upgrade": kits.upgrade_info(),
+            "can_run": bool((k.get("try") or {}).get("commands")), "run_label": (k.get("try") or {}).get("label")}
 
 
 def pipelines_state():
@@ -279,10 +280,24 @@ def try_alive(t):
 
 
 def try_info(iid, t):
-    return {k: t[k] for k in ("port", "url", "worktree", "includes", "started", "run", "argv")} | {"alive": try_alive(t)}
+    return {k: t.get(k) for k in ("port", "url", "worktree", "includes", "started", "run", "argv", "commit")} | {"alive": try_alive(t)}
 
 
 def try_start(b):
+    """Run a build waiting for validation ({"id": IT}) or the product as a version shipped it ({"version": V}), each
+    from its own folder, never the project folder, with the kit's try command."""
+    if b.get("version"):
+        vid = b["version"]
+        with LOCK:
+            t = TRIES.get(vid)
+            if try_alive(t):
+                return try_info(vid, t)
+            try:
+                root, commit = L.version_checkout(vid)
+            except ForgeError as e:
+                raise ApiError(str(e))
+            log_path = os.path.join(os.path.dirname(root), vid + ".try.log")
+            return launch_try(vid, root, log_path, {"run": None, "includes": [vid], "commit": commit})
     need(b, "id")
     iid = b["id"]
     with LOCK:
@@ -292,35 +307,40 @@ def try_start(b):
         build = next((x for x in L.pending_builds(L.get(iid).get("version")) if x["iteration"] == iid), None)
         if not build or not build.get("worktree") or not os.path.isdir(build["worktree"]):
             raise ApiError(f"{iid} has no build waiting for validation")
-        kit = kits.load()
-        port = free_port()
-        try:
-            argv, url = kits.try_plan(kit, build["worktree"], port)
-        except ForgeError as e:
-            raise ApiError(str(e))
-        log_path = os.path.join(L.run_dir(build["run"]), "try.log")
-        log = open(log_path, "w", encoding="utf-8")
-        log.write("$ " + " ".join(argv) + "\n")
-        log.flush()
-        import subprocess
-        proc = subprocess.Popen(argv, cwd=build["worktree"], stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                env={**os.environ, **L.try_env(), "PYTHONDONTWRITEBYTECODE": "1", "PORT": str(port)})
-        t = TRIES[iid] = {"proc": proc, "port": port, "url": url, "worktree": build["worktree"], "run": build["run"],
-                          "includes": build["stacked_on"] + [iid], "started": L.now(), "argv": argv, "log": log_path}
+        return launch_try(iid, build["worktree"], os.path.join(L.run_dir(build["run"]), "try.log"),
+                          {"run": build["run"], "includes": build["stacked_on"] + [iid]})
+
+
+def launch_try(key, root, log_path, extra):
+    """Start the kit's try command in `root` (call with LOCK held) and wait until its URL answers."""
+    kit = kits.load()
+    port = free_port()
+    try:
+        argv, url = kits.try_plan(kit, root, port)
+    except ForgeError as e:
+        raise ApiError(str(e))
+    log = open(log_path, "w", encoding="utf-8")
+    log.write("$ " + " ".join(argv) + "\n")
+    log.flush()
+    import subprocess
+    proc = subprocess.Popen(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                            env={**os.environ, **L.try_env(), "PYTHONDONTWRITEBYTECODE": "1", "PORT": str(port)})
+    t = TRIES[key] = {"proc": proc, "port": port, "url": url, "worktree": root, "started": L.now(), "argv": argv,
+                      "log": log_path, **extra}
     if url:  # wait until it answers, or report why it did not start
         import socket
         import time
         end = time.time() + 20
         while time.time() < end:
             if proc.poll() is not None:
-                TRIES.pop(iid, None)
-                raise ApiError(f"the build stopped at once: {open(log_path, errors='replace').read()[-400:]}")
+                TRIES.pop(key, None)
+                raise ApiError(f"it stopped at once: {open(log_path, errors='replace').read()[-400:]}")
             try:
                 socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
                 break
             except OSError:
                 time.sleep(0.25)
-    return try_info(iid, t)
+    return try_info(key, t)
 
 
 def try_env(b):

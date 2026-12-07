@@ -1,5 +1,5 @@
 name: web
-version: "1.2"
+version: "1.3"
 area: web development
 description: Web apps tested with pytest (and Playwright for the browser). Results come from JUnit XML.
 tools:
@@ -42,7 +42,8 @@ pipelines:
     checks:
       - {id: CHK-1, name: Tests A, kind: script, run: [tests], feeds: AG-2}
       - {id: CHK-2, name: Tests B, kind: script, run: [tests], feeds: AG-3}
-try:   # how the board's Try it starts a build waiting for validation, from that build's own folder
+try:   # how the board starts a build waiting for validation (Try it) or any version (Run), each from its own folder
+  label: Open in the browser
   url: "http://127.0.0.1:{port}/"
   commands:   # the first that applies
     - {setting: serve}                              # the project's own command (use {port}), e.g. ".venv/bin/uvicorn app:app --port {port}"

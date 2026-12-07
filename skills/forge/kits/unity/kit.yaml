@@ -29,7 +29,8 @@ pipelines:
       - {id: AG-1, name: Builder, role: build, model: sonnet, effort: medium}
     checks:
       - {id: CHK-1, name: Tests, kind: script, run: [tests], feeds: AG-1}
-try:   # Try it opens the build in the Unity editor
+try:   # Try it and Run open the build or the version in the Unity editor
+  label: Open in Unity
   commands:
     - {command: ["{unity}", "open", "."]}
 validation_media:

@@ -10,6 +10,7 @@ function viewStatus() {
     h('div', { class: 'toolbar' }, h('h1', null, 'Status'), h('span', { class: 'muted' }, `${v.label || ''} ${v.name || ''}`),
       h('div', { class: 'grow' }), askBtn(null, 'Ask about the project')),
     v.goal ? h('div', { class: 'goal' }, v.goal) : null,
+    runVersionBox(v),
     it ? iterationCard(it) : h('div', { class: 'card' }, h('h2', null, 'No iteration yet'),
       h('p', { class: 'muted' }, 'Describe the first feature below.')),
     actionList(),
@@ -572,7 +573,8 @@ function viewVersions() {
       h('button', { class: 'btn sm', onclick: budgetDialog }, 'Budget'),
       h('button', { class: 'btn sm', onclick: newVersionDialog }, 'New version')),
     h('div', { class: 'vtl' }, vs.map((v) => h('button', { class: 'vchip' + (v.id === sel.id ? ' on' : '') + (v.status === 'active' ? ' cur' : ''),
-      onclick: () => { UI.verSel = v.id; render(); } }, `${v.label || v.id}`, h('span', { class: 'muted small' }, ' ' + v.status)))),
+      onclick: () => { UI.verSel = v.id; render(); } }, `${v.label || v.id}`, h('span', { class: 'muted small' }, ' ' + v.status),
+      d.tries?.[v.id]?.alive ? h('span', { class: 'run-dot', title: 'running' }) : null))),
     versionCard(sel),
     section('ver-kit', D().kit ? `Kit · ${D().kit.name} ${D().kit.version}` : 'Kit', () => kitCard(), { open: false,
       badge: D().kit?.upgrade?.changed ? chip('warn', 'upgrade available') : null }),
@@ -590,6 +592,7 @@ function versionCard(v) {
   return h('div', { class: 'card' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, `${v.label || v.id} · ${v.name || ''}`), chip(v.status === 'closed' ? 'pass' : v.status === 'active' ? 'active' : 'idle', v.status), askBtn(v.id)),
     v.goal ? h('p', { class: 'ink2' }, v.goal) : null,
+    runVersionBox(v),
     h('div', { class: 'kvgrid' },
       kv('Iterations', `${its.length} (${its.filter((x) => x.step === 'done').length} done)`),
       kv('Decisions', `${decs.length}: ${decs.filter((x) => x.kind === 'user').length} yours, ${decs.filter((x) => x.kind === 'implementation').length} implementation, ${decs.filter((x) => x.kind === 'warning').length} warnings`),
@@ -608,6 +611,26 @@ function versionCard(v) {
       v.status !== 'closed' ? h('button', { class: 'btn sm', onclick: () => api('/api/version/close', { id: v.id }, (r) => `Closed and tagged ${r.tag}`) }, 'Close this version') : null),
     UI.compare ? compareView(UI.compare) : null);
 }
+// Run: the product exactly as a version left it (closed: its recorded commit; open: what is accepted now),
+// from its own checkout, with the kit's try command. Kits with nothing to start (an FPGA flow) show no button.
+function runVersionBox(v) {
+  const d = D();
+  if (!d.kit?.can_run) return null;
+  const t = d.tries?.[v.id];
+  const label = d.kit.run_label || 'Run';
+  const what = v.status === 'closed' ? `as ${v.label} shipped` + (v.product_commit ? ` (${v.product_commit.slice(0, 7)})` : '') : 'with the work accepted so far';
+  if (t?.alive) return h('div', { class: 'try-box on' }, h('div', { class: 'row' }, chip('active', 'running'),
+    t.url ? h('a', { class: 'btn sm primary', href: t.url, target: '_blank', rel: 'noopener' }, `Open ${t.url}`) : h('span', null, 'opened in its app'),
+    h('span', { class: 'small muted grow' }, what),
+    h('button', { class: 'btn sm ghost', onclick: () => api('/api/try/stop', { id: v.id }, 'Stopped') }, 'Stop')));
+  return h('div', { class: 'try-box' }, h('div', { class: 'row' },
+    h('button', { class: 'btn sm', onclick: async () => {
+      const r = await api('/api/try/start', { version: v.id }, (x) => x.url ? `${v.label} running on ${x.url}` : `${v.label} started`);
+      if (r?.url) window.open(r.url, '_blank', 'noopener'); } }, `${label}: ${v.label}`),
+    h('span', { class: 'small muted' }, what),
+    hint('Forge checks this version out in its own folder (outside your project) and starts it with the kit. Keys you gave Try it are passed too.')));
+}
+
 const kv = (k, v) => h('div', { class: 'kvi' }, h('div', { class: 'k' }, k), h('div', null, v));
 
 function compareControl(v) {
