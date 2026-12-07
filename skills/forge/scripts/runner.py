@@ -585,6 +585,7 @@ class Run:
                       failed=[t["id"] for t in bad_tests][:30], missing=missing or None, errors=res.get("errors") or None,
                       metrics=res.get("metrics") or None, warnings=len(res.get("warnings") or []),
                       new_warnings=len(new_w), usage=res.get("usage"),
+                      media=[f"{c['id']}-loop{loop}/{m}" for m in res.get("media") or []][:24] or None,
                       model=c.get("model") if res.get("usage") else None,
                       usd=L.usd(L.cost_of(res["usage"], c.get("model") or L.role_model("review", self.cfg), self.cfg)) if res.get("usage") else None)
             L.dump_yaml(out + ".yaml", {k: v for k, v in res.items() if k != "usage"})

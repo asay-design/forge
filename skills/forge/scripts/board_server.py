@@ -160,6 +160,17 @@ def run_file(run, kind, name):
     return open(fp, encoding="utf-8", errors="replace").read()
 
 
+def run_media(run, rel):
+    """A screenshot or render a check saved under the run's results (images only, never outside that folder)."""
+    base = os.path.realpath(os.path.join(L.run_dir(run), "results"))
+    import urllib.parse
+    fp = os.path.realpath(os.path.join(base, urllib.parse.unquote(rel)))
+    if not fp.startswith(base + os.sep) or not fp.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) or not os.path.isfile(fp):
+        raise ApiError("no such file", 404)
+    ext = fp.rsplit(".", 1)[-1].lower()
+    return open(fp, "rb").read(), {"jpg": "image/jpeg"}.get(ext, f"image/{ext}")
+
+
 def doc_text(bid, tag=None):
     if "/" in bid or ".." in bid:
         raise ApiError("no such block", 404)
@@ -733,6 +744,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"etag": tag, **st})
             if len(parts) == 3 and parts[:2] == ["api", "run"]:
                 return self.send(200, run_detail(parts[2]))
+            if len(parts) >= 5 and parts[:2] == ["api", "run"] and parts[3] == "media":
+                data, ctype = run_media(parts[2], "/".join(parts[4:]))
+                return self.send(200, data, ctype)
             if len(parts) == 5 and parts[:2] == ["api", "run"]:
                 return self.send(200, run_file(parts[2], parts[3], parts[4]), "text/plain; charset=utf-8")
             if len(parts) == 3 and parts[:2] == ["api", "doc"]:

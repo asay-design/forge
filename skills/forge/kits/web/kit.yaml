@@ -1,5 +1,5 @@
 name: web
-version: "1.3"
+version: "1.4"
 area: web development
 description: Web apps tested with pytest (and Playwright for the browser). Results come from JUnit XML.
 tools:
@@ -9,6 +9,7 @@ settings:
   serve: ""                  # how Try it starts the app, with {port}; empty: serve.py PORT, else a static server
 test_rules:
   - Import the code under test inside each test function, so a missing module fails each test on its own instead of the whole file.
+  - "For what the user will look at (layout, drawing, a panel), save a screenshot of each key state when FORGE_MEDIA_DIR is set: page.screenshot(path=os.path.join(os.environ['FORGE_MEDIA_DIR'], 'REQ-NNN-x-what.png')). At most eight; the user sees them before trying the build."
 agent_commands: [python, python3, .venv/bin/python, pytest, ls, cat, mkdir, curl, git diff, git status]   # curl: libraries and data the design stores locally
 ignore: ["node_modules/**", ".venv/**", "venv/**", "dist/**", "*.egg-info/**"]   # generated files never committed from an agent's worktree
 checks:
@@ -51,6 +52,7 @@ try:   # how the board starts a build waiting for validation (Try it) or any ver
     - {file: web/index.html, command: ["{python}", "-m", "http.server", "{port}", "--bind", "127.0.0.1", "--directory", "web"]}
     - {file: index.html, command: ["{python}", "-m", "http.server", "{port}", "--bind", "127.0.0.1"]}
 validation_media:
+  - screenshots the browser tests saved of each key state (shown when you validate)
   - Try it starts this build (not your project folder, which only has accepted work) and opens it in the browser
 explain_with:
   - request flow from the browser to the server and back

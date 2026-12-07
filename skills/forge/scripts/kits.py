@@ -235,6 +235,8 @@ def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
         json.dump(kit["settings"], fh)
     ctx["settings_file"] = settings_file
     log_path = os.path.join(out_dir, f"{name}.log")
+    media_dir = os.path.join(out_dir, "media")  # checks may save screenshots or renders here for the user to see
+    os.makedirs(media_dir, exist_ok=True)
     t0 = time.time()
     res = None
     exit_code = None
@@ -245,7 +247,7 @@ def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
             log.flush()
             proc = subprocess.run(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True,
                                   timeout=timeout or spec.get("timeout") or 1800,
-                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "FORGE_MEDIA_DIR": media_dir,
                                        **{k: str(v) for k, v in (spec.get("env") or {}).items()}})
             exit_code = proc.returncode
     except subprocess.TimeoutExpired:
@@ -274,6 +276,8 @@ def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
         ok_exit = spec.get("ok_exit", [0])
         if exit_code not in ok_exit and not res.get("tests"):
             res.setdefault("errors", []).append(f"{name}: exited with {exit_code} (see {os.path.basename(log_path)})")
+    shots = sorted(f for f in os.listdir(media_dir) if f.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")))[:MAX_MEDIA]
+    res["media"] = list(dict.fromkeys((res.get("media") or []) + [f"media/{f}" for f in shots]))
     for t in res.get("tests") or []:
         t["criterion"] = t.get("criterion") or _criterion(t.get("id"))
         t["check"] = name
@@ -283,6 +287,9 @@ def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
     res["check"] = {"name": name, "exit": exit_code, "duration_s": round(time.time() - t0, 1),
                     "ok": not failed and not res.get("errors"), "log": os.path.relpath(log_path, out_dir)}
     return res
+
+
+MAX_MEDIA = 12
 
 
 def _criterion(test_id):

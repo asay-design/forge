@@ -118,8 +118,10 @@ function validateDialog(it) {
   const fixes = (it.fixes || []).map((i) => d.issues[i]).filter(Boolean);
   const gone = fixes.map((x) => tick(x.id, `is gone: "${x.text}"`));
   const issue = h('textarea', { class: 'input', rows: 2, placeholder: 'What is wrong, in your words' });
+  const shots = h('div', { class: 'shots' });
   modal(`Try ${it.id} · ${it.title}`, [
     tryBox(it, true),
+    shots,
     needsBox(it),
     fixes.length ? h('div', { class: 'warn-box' }, h('div', { class: 'subhead' }, 'Did it fix what you reported?'),
       gone.map((x) => x[1]),
@@ -138,6 +140,20 @@ function validateDialog(it) {
       const r = await api('/api/it/validate', { id: it.id, ok: true, manual, gone: seen }, 'Accepted and merged');
       if (r) close(); else if (/rebuild it on top/.test(UI.lastError || '')) rebuildOffer(it, close); } }, 'Accept'),
   ]);
+  fillShots(shots, it);
+}
+
+// what the checks saved for the user to look at (screenshots, renders), from the build's last passing loop
+async function fillShots(box, it) {
+  const run = latestRunOf(it); if (!run) return;
+  const d = await getJson('/api/run/' + run.id); if (!d) return;
+  const res = (d.events || []).filter((e) => e.kind === 'check_result' && e.media?.length);
+  const last = res.filter((e) => e.ok).at(-1) || res.at(-1);
+  if (!last) return;
+  const src = (m) => `/api/run/${run.id}/media/${m.split('/').map(encodeURIComponent).join('/')}`;
+  setKids(box, h('div', { class: 'subhead' }, `What the tests saw · ${last.media.length}`),
+    h('div', { class: 'shot-grid' }, last.media.map((m) => h('a', { href: src(m), target: '_blank', rel: 'noopener', title: m.split('/').pop() },
+      h('img', { src: src(m), alt: m.split('/').pop(), loading: 'lazy' }), h('span', { class: 'small muted' }, m.split('/').pop().replace(/\.[a-z]+$/, ''))))));
 }
 
 // what the build depends on that the tests replaced (keys, accounts): set variables for Try it here
