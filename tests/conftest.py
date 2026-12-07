@@ -29,6 +29,7 @@ class Env:
                     "FAKE_CLAUDE_STATE": os.path.join(home, "fake-state.json"),
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        self.env.pop("PYTHONDONTWRITEBYTECODE", None)  # like a clean shell: pytest writes __pycache__ folders
         self.scenario({})
 
     def scenario(self, data):

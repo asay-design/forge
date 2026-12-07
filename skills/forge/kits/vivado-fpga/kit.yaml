@@ -13,6 +13,7 @@ settings:
   impl_stage: route          # synth (faster) or route
   sim_time: all
   waveforms: false           # true: keep a .wdb per testbench for the user to open
+ignore: [".Xil/**", "*.jou", "xsim.dir/**", "*.wdb", "*.pb"]   # generated files never committed from an agent's worktree
 checks:
   sim:
     description: every testbench in xsim; lines `FORGE_TEST PASS|FAIL test_REQ_NNN_x_…` are the results

@@ -8,6 +8,7 @@ settings:
   blend_file: ""             # the .blend the checks open fresh for each test (empty: factory scene)
   tests_path: blender_tests  # folder with test_*.py; functions test_REQ_NNN_x_… use bpy
   render_frame: 1
+ignore: ["*.blend1", "*.blend2"]   # generated files never committed from an agent's worktree
 checks:
   checks:
     description: every test_* function in blender_tests/ inside Blender, one fresh scene each

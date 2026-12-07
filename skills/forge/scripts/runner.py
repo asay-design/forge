@@ -21,6 +21,7 @@ from ledger import ForgeError
 
 FORGE_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "forge.py")
 ASSETS = os.path.join(L.SKILL_DIR, "assets")
+JUNK = ("**/__pycache__/**", "**/*.pyc", ".pytest_cache/**", "**/.DS_Store")  # never committed from a worktree
 LOCK = threading.RLock()
 
 
@@ -217,8 +218,12 @@ class Run:
                 raise ForgeError(f"{aid}: could not combine the work of {', '.join(after)}: {outp[-200:]}")
         return path
 
+    def junk(self):
+        return list(JUNK) + list(self.kit.get("ignore") or [])
+
     def commit_all(self, path, message):
-        L.git("add", "-A", cwd=path)
+        """Commit the agent's work, leaving out generated files (caches, build folders) the kit lists."""
+        L.git("add", "-A", "--", ".", *[f":(exclude,glob){g}" for g in self.junk()], cwd=path)
         if L.git("status", "--porcelain", cwd=path):
             L.git_ok("-c", "user.name=Forge", "-c", "user.email=forge@localhost", "commit", "-qm", message, cwd=path)
         return L.git("rev-parse", "HEAD", cwd=path)
@@ -233,7 +238,8 @@ class Run:
     def enforce_owns(self, aid, path, start):
         a = self.agents[aid]
         allow, deny = a.get("owns") or [], self.forbidden(aid)
-        changed = [x for x in (L.git("diff", "--name-only", start, "HEAD", cwd=path) or "").splitlines() if x]
+        changed = [x for x in (L.git("diff", "--name-only", start, "HEAD", cwd=path) or "").splitlines()
+                   if x and not L.matches(x, self.junk())]
         bad = [f for f in changed if (allow and not L.matches(f, allow)) or L.matches(f, deny)]
         if not bad:
             return []

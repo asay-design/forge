@@ -7,6 +7,7 @@ tools:
 settings:
   test_mode: EditMode        # EditMode or PlayMode
   timeout_s: 1500
+ignore: ["Library/**", "Temp/**", "Logs/**", "obj/**", "UserSettings/**", "*.csproj", "*.sln"]   # generated files never committed from an agent's worktree
 checks:
   tests:
     description: Unity Test Framework tests named test_REQ_NNN_x_…, in batch mode; a JUnit report

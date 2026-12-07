@@ -215,7 +215,8 @@ def run_check(name, root, out_dir, kit=None, timeout=None, log_cb=None):
             log.flush()
             proc = subprocess.run(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True,
                                   timeout=timeout or spec.get("timeout") or 1800,
-                                  env={**os.environ, **{k: str(v) for k, v in (spec.get("env") or {}).items()}})
+                                  env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                                       **{k: str(v) for k, v in (spec.get("env") or {}).items()}})
             exit_code = proc.returncode
     except subprocess.TimeoutExpired:
         res = {"tests": [], "metrics": {}, "warnings": [], "media": [],

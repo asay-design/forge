@@ -10,6 +10,7 @@ settings:
 test_rules:
   - Import the code under test inside each test function, so a missing module fails each test on its own instead of the whole file.
 agent_commands: [python, python3, .venv/bin/python, pytest, ls, cat, git diff, git status]
+ignore: ["node_modules/**", ".venv/**", "venv/**", "dist/**", "*.egg-info/**"]   # generated files never committed from an agent's worktree
 checks:
   tests:
     description: pytest with a JUnit report; each test named test_REQ_NNN_x_… counts for that criterion
