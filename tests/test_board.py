@@ -159,3 +159,18 @@ def test_try_it_runs_the_build_waiting_for_validation(board, env):
     assert board.req("POST", "/api/try/stop", {"id": "IT-001"})[0] == 200
     assert "IT-001" not in board.req("GET", "/api/state")[1]["tries"]
     assert os.path.isdir(wt)
+
+
+def test_try_it_values_and_issue_actions_from_the_board(board, env):
+    assert board.req("POST", "/api/try/env", {"name": "SLUG_KEY", "value": "s3cret"})[1]["names"] == ["SLUG_KEY"]
+    st = board.req("GET", "/api/state")[1]
+    assert st["try_env"] == ["SLUG_KEY"] and "s3cret" not in json.dumps(st)  # names only, never the value
+    assert board.req("POST", "/api/try/env", {"name": "bad name", "value": "x"})[0] == 400
+    import yaml
+    os.makedirs(env.path(".forge", "issues"), exist_ok=True)
+    yaml.safe_dump({"id": "ISS-001", "iteration": "IT-001", "version": "V-01", "text": "t", "status": "unconfirmed",
+                    "fixed_by": "IT-001", "date": "2026-12-07"}, open(env.path(".forge", "issues", "ISS-001.yaml"), "w"))
+    assert board.req("POST", "/api/issue/reopen", {"id": "ISS-001", "text": "still there"})[0] == 200
+    st = board.req("GET", "/api/state")[1]
+    assert st["issues"]["ISS-001"]["status"] == "open" and st["issues"]["ISS-001"]["attempts"][0]["still"] == "still there"
+    assert board.req("POST", "/api/issue/confirm", {"id": "ISS-001"})[0] == 400

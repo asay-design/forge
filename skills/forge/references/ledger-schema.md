@@ -88,7 +88,7 @@ Reopening an `implementation` decision turns it into a `user` one.
 
 ## Issue
 
-`id`, `iteration` (found in), `version`, `text`, `status: open|planned|fixed|wontfix`, `fixed_by`, `date`.
+`id`, `iteration` (found in), `version`, `text`, `status: open|planned|unconfirmed|fixed|wontfix`, `fixed_by`, `date`, `confirmed{by,date}`, `attempts[{iteration, status, still, date, by}]` (fixes that did not work), `closed{reason,by,date}`. Iterations may carry `needs[{what, env?, why, agent, run}]` from their builders.
 
 ## Consultation note
 

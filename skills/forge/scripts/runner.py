@@ -360,7 +360,7 @@ class Run:
                 for c in msg.get("content") or []:
                     if c.get("type") == "tool_use":
                         self.emit("agent_activity", agent=aid, loop=loop, text=describe_tool(c.get("name"), c.get("input") or {}),
-                                  live_tokens=L.total_tokens(live))
+                                  live_tokens=L.weighted_tokens(live))
                 if cap and L.weighted_tokens(live) > cap:
                     killed = f"passed its token cap ({cap // 1000}k cost-weighted)"
                     proc.kill()
@@ -417,6 +417,7 @@ class Run:
                       error=killed or ((final or {}).get("result") if (final or {}).get("is_error") else None)
                       or (f"exit {code}" if code not in (0, None) and not final else None))
             self.save_report(aid, loop, report)
+            self.record_needs(aid, report.get("needs"))
             if killed:
                 self.emit("agent_failed", agent=aid, reason=killed)
                 return "failed"
@@ -466,6 +467,24 @@ class Run:
                 qs.append({"id": qid, "agent": aid, "run": self.id, "text": str(q)[:600], "answer": None})
                 self.emit("agent_question", agent=aid, question=qid)
             L.save(it)
+
+    def record_needs(self, aid, needs):
+        """What the user must provide for the build to work outside the tests (a key, an account, a service running).
+        Shown when they try it, so a build that passes its tests with stand-ins is not taken for a working one."""
+        items = [x for x in needs or [] if isinstance(x, dict) and str(x.get("what") or "").strip()]
+        if not items:
+            return
+        with LOCK:
+            it = L.get(self.it["id"])
+            have = it.setdefault("needs", [])
+            for x in items:
+                row = {"what": str(x["what"])[:200], "why": str(x.get("why") or "")[:400], "agent": aid, "run": self.id}
+                if x.get("env") and re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(x["env"])):
+                    row["env"] = str(x["env"])
+                if not any(h.get("what") == row["what"] for h in have):
+                    have.append(row)
+            L.save(it)
+        self.emit("agent_needs", agent=aid, needs=[x.get("env") or x["what"] for x in items])
 
     def request_test_changes(self, aid, changes):
         """A builder found an existing test that contradicts what was approved: the user decides, Forge edits."""

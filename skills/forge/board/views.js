@@ -11,24 +11,21 @@ function viewStatus() {
       h('div', { class: 'grow' }), askBtn(null, 'Ask about the project')),
     v.goal ? h('div', { class: 'goal' }, v.goal) : null,
     it ? iterationCard(it) : h('div', { class: 'card' }, h('h2', null, 'No iteration yet'),
-      h('p', { class: 'muted' }, 'Describe the first feature you want. Claude drafts the requirement, the design and the pipeline; you review them before anything is built.')),
+      h('p', { class: 'muted' }, 'Describe the first feature below.')),
     actionList(),
-    newIterationCard(),
-    h('div', { class: 'tiles' },
+    newIterationCard(!it),
+    section('st-tokens', 'Tokens', () => [h('div', { class: 'meters' },
       meterTile('This iteration', u.iteration_weighted, u.per_iteration),
-      meterTile(`Version ${s.label || ''}`, u.version_weighted, u.per_version),
-      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'All tokens (version)'), h('div', { class: 'v' }, tok(u.version_total)),
-        h('div', { class: 's' }, 'budgets count cost-weighted tokens: cache reads at 0.1×, output at 5×')),
-      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Iterations'), h('div', { class: 'v' }, s.iterations),
-        h('div', { class: 's' }, Object.entries(s.steps).map(([k, n]) => `${n} ${STEP_LABEL[k] || k}`).join(' · ') || '–'))),
-    spendCard(d.config.current_version),
+      meterTile(`Version ${s.label || ''}`, u.version_weighted, u.per_version)),
+    spendCard(d.config.current_version)], { open: false, peek: `iteration ${tok(u.iteration_weighted)}${u.per_iteration ? ' / ' + tok(u.per_iteration) : ''} · version ${tok(u.version_weighted)}${u.per_version ? ' / ' + tok(u.per_version) : ''}`,
+      actions: h('button', { class: 'btn sm ghost', onclick: budgetDialog }, 'Budget') }),
     recentNotes());
 }
 
 function meterTile(label, used, cap) {
   const pct = cap ? Math.min(100, Math.round(100 * used / cap)) : 0;
-  return h('div', { class: 'tile' }, h('div', { class: 'k' }, label + ' · tokens'), h('div', { class: 'v' }, tok(used)),
-    h('div', { class: 's' }, cap ? `of ${tok(cap)} budget (${pct}%)` : 'no budget set'),
+  return h('div', { class: 'meter-t' }, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, label), h('b', null, tok(used)),
+    h('span', { class: 'small muted' }, cap ? ` / ${tok(cap)} (${pct}%)` : ' · no budget')),
     cap ? h('div', { class: 'meter' }, h('div', { class: 'fill' + (used > cap ? ' fail' : pct > 75 ? ' warn' : ''), style: { width: pct + '%' } })) : null);
 }
 
@@ -45,8 +42,8 @@ function iterationCard(it) {
     h('div', { class: 'row wrap' }, h('h2', { class: 'grow' }, `${it.id} · ${it.title}`), stepChip(it)),
     stepBar(it.step, it),
     h('div', { class: 'row wrap mt' }, nextStepFor(it, run)),
-    run ? h('div', { class: 'muted small mt' }, `Last build ${run.id}: `, chip(RUN_STATE[run.state] || 'idle', run.state),
-      run.started ? h('span', null, ' started ', h('span', { 'data-since': run.started }, rel(run.started))) : null) : null);
+    run ? h('div', { class: 'muted small mt' }, `${run.id} `, chip(RUN_STATE[run.state] || 'idle', run.state === 'pass' ? 'tests pass' : run.state),
+      run.started ? h('span', null, ' · ', h('span', { 'data-since': run.started }, rel(run.started))) : null) : null);
 }
 
 function latestRunOf(it) {
@@ -59,10 +56,10 @@ function nextStepFor(it, run) {
   switch (it.step) {
     case 'spec':
       return [jobChip(`draft:${it.id}`, 'Claude is drafting') || h('button', { class: 'btn primary', onclick: () => api('/api/it/draft', { id: it.id }, 'Drafting…') }, 'Draft with Claude'),
-        h('span', { class: 'muted small' }, 'Claude writes the requirement, the design, the decisions and the pipeline for you to review.')];
+        hint('Claude writes the requirement, the design, the decisions and the pipeline for you to review.')];
     case 'design':
       return [h('button', { class: 'btn primary', onclick: () => { UI.it = it.id; location.hash = 'plan'; } }, 'Review the design'),
-        h('span', { class: 'muted small' }, 'Read it, decide what is yours to decide, then approve to build.')];
+        hint('Read it, decide what is yours to decide, then approve to build.')];
     case 'build':
       if (run && run.state === 'fail') return [
         h('button', { class: 'btn primary', title: 'Finished agents keep their work; failed ones try again', onclick: () => api('/api/run/resume', { run: run.id }, 'Continuing') }, 'Continue this run'),
@@ -76,8 +73,7 @@ function nextStepFor(it, run) {
       return jobChip(`review:${it.id}`, 'Claude is explaining the build')
         || h('button', { class: 'btn primary', onclick: () => api('/api/it/review', { id: it.id }, 'Explaining…') }, 'Explain the build');
     case 'done':
-      return [h('span', { class: 'muted' }, 'Done. Its explanation is in How it works.'),
-        h('button', { class: 'btn sm', onclick: () => { UI.it = it.id; location.hash = 'plan'; } }, 'Open')];
+      return [h('button', { class: 'btn sm', onclick: () => { UI.it = it.id; location.hash = 'plan'; } }, 'Open')];
     default: return null;
   }
 }
@@ -97,8 +93,7 @@ function tryBoxInner(it, big) {
   const t = D().tries?.[it.id]; const pb = pendingBuild(it);
   if (!pb) return null;
   const others = (pb.stacked_on || []);
-  const what = h('div', { class: 'small muted' }, `You try ${it.id}'s build`, others.length ? `, which also contains ${others.join(', ')} (built before it, not accepted yet)` : '',
-    '. Your project folder only gets it when you accept.');
+  const what = others.length ? h('div', { class: 'small muted' }, `Also contains ${others.join(', ')} (not accepted yet).`) : null;
   if (t?.alive) return h('div', { class: 'try-box on' },
     h('div', { class: 'row' }, chip('active', 'running'), t.url ? h('a', { class: 'btn sm primary', href: t.url, target: '_blank', rel: 'noopener' }, `Open ${t.url}`) : h('span', null, 'Opened in its app'),
       h('div', { class: 'grow' }), h('button', { class: 'btn sm ghost', onclick: async () => { await api('/api/try/stop', { id: it.id }, 'Stopped'); refreshTryBoxes(it); } }, 'Stop')), what);
@@ -107,22 +102,28 @@ function tryBoxInner(it, big) {
       const r = await api('/api/try/start', { id: it.id }, (x) => x.url ? `Running on ${x.url}` : 'Started');
       refreshTryBoxes(it);
       if (r?.url) window.open(r.url, '_blank', 'noopener'); } }, 'Try it'),
-    h('span', { class: 'small muted' }, 'starts this build on a free port')), what);
+    hint('Runs this build from its own folder on a free port. Your project folder changes only when you accept.')), what);
 }
 
 function validateDialog(it) {
   const d = D(); const pb = pendingBuild(it);
   const waitingFor = (pb?.stacked_on || []).filter((x) => d.iterations[x]?.step === 'validate');
   const crit = (it.requirements || []).flatMap((r) => (d.requirements[r]?.acceptance || []).filter((c) => c.check === 'manual'));
-  const ticks = crit.map((c) => { const box = h('input', { type: 'checkbox' }); box.dataset.id = c.id; return [box, c]; });
-  const issue = h('textarea', { class: 'input', rows: 3, placeholder: 'What is wrong, in your words (it becomes an issue and the next fix iteration)' });
+  const tick = (id, text) => { const box = h('input', { type: 'checkbox' }); box.dataset.id = id;
+    return [box, h('label', { class: 'check-row' }, box, h('span', null, h('b', { class: 'mono small' }, id), ' ', text))]; };
+  const ticks = crit.map((c) => tick(c.id, c.text));
+  const fixes = (it.fixes || []).map((i) => d.issues[i]).filter(Boolean);
+  const gone = fixes.map((x) => tick(x.id, `is gone: "${x.text}"`));
+  const issue = h('textarea', { class: 'input', rows: 2, placeholder: 'What is wrong, in your words' });
   modal(`Try ${it.id} · ${it.title}`, [
     tryBox(it, true),
-    crit.length ? h('div', null, h('div', { class: 'subhead' }, 'Only you can check these'),
-      ticks.map(([box, c]) => h('label', { class: 'check-row' }, box, h('span', null, h('b', { class: 'mono small' }, c.id), ' ', c.text)))) : null,
-    pb?.simulated?.length ? h('div', { class: 'warn-box' }, h('div', { class: 'subhead' }, 'Not proven by the automated tests'),
-      h('div', { class: 'small' }, 'The tests run without these outside services (offline or with stand-ins). Passing tests say nothing about them: check them in the running build.'),
-      h('ul', { class: 'small' }, pb.simulated.map((x) => h('li', null, x)))) : null,
+    needsBox(it),
+    fixes.length ? h('div', { class: 'warn-box' }, h('div', { class: 'subhead' }, 'Did it fix what you reported?'),
+      gone.map((x) => x[1]),
+      h('div', { class: 'small muted' }, 'Tick only what you saw gone in the running build. Unticked issues stay to confirm after you accept: passing tests do not prove a problem you found by hand is gone.')) : null,
+    crit.length ? h('div', null, h('div', { class: 'subhead' }, 'Only you can check these'), ticks.map((x) => x[1])) : null,
+    pb?.simulated?.length ? h('div', { class: 'warn-box' }, h('div', { class: 'subhead' }, 'Not proven by the tests'),
+      h('div', { class: 'small' }, 'The tests replace these services with stand-ins: ', pb.simulated.join(', '), '.')) : null,
     waitingFor.length ? h('div', { class: 'chip warn wrapchip' }, `Accept ${waitingFor.join(', ')} first: this build contains it.`) : null,
     h('label', { class: 'field' }, 'Report a problem', issue),
   ], (close) => [
@@ -130,9 +131,28 @@ function validateDialog(it) {
       if (await api('/api/it/validate', { id: it.id, issue: issue.value }, 'Problem recorded')) close(); } }, 'Report the problem'),
     h('button', { class: 'btn primary', disabled: waitingFor.length > 0, onclick: async () => {
       const manual = ticks.filter(([b]) => b.checked).map(([b]) => b.dataset.id);
-      const r = await api('/api/it/validate', { id: it.id, ok: true, manual }, 'Accepted and merged');
+      const seen = gone.filter(([b]) => b.checked).map(([b]) => b.dataset.id);
+      const r = await api('/api/it/validate', { id: it.id, ok: true, manual, gone: seen }, 'Accepted and merged');
       if (r) close(); else if (/rebuild it on top/.test(UI.lastError || '')) rebuildOffer(it, close); } }, 'Accept'),
   ]);
+}
+
+// what the build depends on that the tests replaced (keys, accounts): set variables for Try it here
+function needsBox(it) {
+  const needs = it.needs || [];
+  if (!needs.length) return null;
+  const have = new Set(D().try_env || []);
+  return h('div', { class: 'warn-box' }, h('div', { class: 'subhead' }, 'This build needs from you'),
+    needs.map((n) => h('div', { class: 'need' }, h('div', null, h('b', null, n.what), n.why ? h('span', { class: 'small muted' }, ' · ' + n.why) : null),
+      n.env ? envField(n.env, have.has(n.env), it) : null)));
+}
+function envField(name, set, it) {
+  const v = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: set ? 'set · type to replace' : 'value' });
+  return h('div', { class: 'row' }, h('span', { class: 'mono small' }, name), v, set ? chip('pass', 'set') : null,
+    h('button', { class: 'btn sm', onclick: async () => {
+      if (await api('/api/try/env', { name, value: v.value }, v.value ? `${name} set for Try it; restart it` : `${name} cleared`)) { v.value = ''; refreshTryBoxes(it); }
+    } }, 'Save'),
+    hint('Kept in ~/.forge/env, outside the project and the ledger, and passed only to Try it. The tests never get it.'));
 }
 
 function rebuildOffer(it, close) {
@@ -144,7 +164,7 @@ function actionList() {
   const acts = D().status.actions;
   if (!acts.length) return h('div', { class: 'next' }, h('b', null, 'Nothing is waiting on you. '), D().status.next);
   return h('div', { class: 'card action-card' },
-    h('h2', null, 'Action required'),
+    h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Waiting for you'), chip('warn', String(acts.length))),
     h('div', { class: 'col' }, acts.map(actionRow)));
 }
 
@@ -182,9 +202,16 @@ function actionRow(a) {
       h('button', { class: 'btn sm', onclick: () => api('/api/run/resume', { run: a.ref }, 'Resumed') }, 'Resume'));
   }
   if (a.kind === 'issue') {
-    return row(`${a.ref} · ${a.text}`, h('button', { class: 'btn sm', onclick: () =>
-      api('/api/it/new', { description: `Fix: ${a.text}`, title: `Fix ${a.ref}`, fix: [a.ref] }, 'Fix iteration created; Claude is drafting it') }, 'Plan a fix'),
-      h('button', { class: 'btn sm ghost', onclick: () => { UI.version = D().issues[a.ref]?.version || UI.version; location.hash = 'plan'; } }, 'Not a problem…'));
+    const x = d.issues[a.ref];
+    return row(`${a.ref} · ${a.text}`, h('button', { class: 'btn sm', onclick: () => planFix(x) }, 'Plan a fix'),
+      h('button', { class: 'btn sm ghost', onclick: () => closeIssueDialog(x) }, 'Not a problem…'));
+  }
+  if (a.kind === 'confirm_issue') {
+    const x = d.issues[a.ref];
+    return h('div', { class: 'action' }, h('div', { class: 'grow' }, chip('warn', 'is it gone?'), ` ${a.ref} · ${a.text}`,
+      h('div', { class: 'small muted' }, `${a.fixed_by} was accepted without you seeing it gone.`)),
+    h('button', { class: 'btn sm', onclick: () => reopenIssueDialog(x) }, 'Still happens…'),
+    h('button', { class: 'btn sm primary', onclick: () => api('/api/issue/confirm', { id: a.ref }, `${a.ref} fixed`) }, 'It is gone'));
   }
   return row(`${a.ref} · ${a.text}`, a.action === 'resume' ? h('button', { class: 'btn sm', onclick: () => api('/api/run/resume', { run: a.ref }, 'Resumed') }, 'Resume') : null);
 }
@@ -200,22 +227,23 @@ function budgetDialog() {
   (close) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/budget', { per_iteration: pi.value, per_version: pv.value, max_loops: ml.value }, 'Budget saved')) close(); } }, 'Save')]);
 }
 
-function newIterationCard() {
+function newIterationCard(first) {
   const v = versionOf(UI.version);
   if (['closed', 'abandoned'].includes(v.status)) return null;
-  const f = draftField('newit', { rows: 3, placeholder: 'The next feature, in your words. Example: "When I hover a country its border lights up and its name shows; it goes away when I leave, even moving fast."' });
-  return h('div', { class: 'card' }, h('h2', null, 'Next feature'), f,
-    h('div', { class: 'row mt' }, h('div', { class: 'grow muted small' }, 'Claude drafts it; nothing is built until you approve the design.'),
+  return section('st-new', 'Next feature', () => {
+    const f = draftField('newit', { rows: 3, placeholder: 'The next feature, in your words. Example: "When I hover a country its border lights up and its name shows."' });
+    return [f, h('div', { class: 'row mt' }, h('div', { class: 'grow' }), hint('Claude drafts it; nothing is built until you approve the design.'),
       h('button', { class: 'btn primary', onclick: () => { const t = takeDraft('newit'); if (!t) return toast('Describe the feature first', true);
-        api('/api/it/new', { description: t }, (r) => `${r.id} created; Claude is drafting it`); } }, 'Create and draft')));
+        api('/api/it/new', { description: t }, (r) => `${r.id} created; Claude is drafting it`); } }, 'Create and draft'))];
+  }, { open: !!first || !!UI.drafts.newit, peek: 'describe it; Claude drafts it' });
 }
 
 function recentNotes() {
   const notes = Object.values(D().notes).slice(-5).reverse();
   if (!notes.length) return null;
-  return h('div', { class: 'card' }, h('h2', null, 'Recent consultations'),
+  return section('st-notes', 'Recent consultations', () =>
     h('div', { class: 'feed' }, notes.map((n) => h('div', { class: 'item click', onclick: () => showNote(n.id) },
-      h('span', { class: 'when' }, n.date), h('span', { class: 'mono' }, n.id), h('span', { class: 'grow' }, n.summary)))));
+      h('span', { class: 'when' }, n.date), h('span', { class: 'mono' }, n.id), h('span', { class: 'grow' }, n.summary)))), { open: false, badge: notes.length });
 }
 
 // ---------------------------------------------------------------- Plan
@@ -224,57 +252,69 @@ function viewPlan() {
   const it = currentIt();
   return h('div', { class: 'split' },
     h('div', { class: 'list-pane' },
-      h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Iterations'), h('button', { class: 'btn sm', onclick: () => { location.hash = 'status'; setTimeout(() => $('#main textarea')?.focus(), 50); } }, 'New')),
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Iterations'), h('button', { class: 'btn sm', onclick: () => { UI.open['st-new'] = true; location.hash = 'status'; setTimeout(() => $('#main textarea')?.focus(), 50); } }, 'New')),
       its.length ? its.map((x) => h('div', { class: 'li' + (it && x.id === it.id ? ' on' : ''), onclick: () => { UI.it = x.id; render(); } },
         h('div', { class: 'row' }, h('span', { class: 'mono small' }, x.id), h('div', { class: 'grow' }), stepChip(x)),
-        h('div', null, x.title), x.legacy ? h('div', { class: 'muted small' }, 'from Forge v1') : null))
-        : h('div', { class: 'empty' }, 'No iterations in this version yet.'),
-      issuesList()),
+        h('div', null, x.title), x.legacy ? h('div', { class: 'muted small' }, 'from Forge v1') : null,
+        issueMark(x)))
+        : h('div', { class: 'empty' }, 'No iterations in this version yet.')),
     h('div', { class: 'detail-pane' }, it ? iterationDetail(it) : h('div', { class: 'empty' }, 'Select an iteration.')));
 }
 
-function issuesList() {
-  const iss = Object.values(D().issues).filter((x) => x.version === UI.version);
-  if (!iss.length) return null;
-  return h('div', { class: 'mt' }, h('div', { class: 'subhead' }, 'Issues'), iss.map((x) => h('div', { class: 'li' },
-    h('div', { class: 'row' }, h('span', { class: 'mono small' }, x.id), h('div', { class: 'grow' }), chip(x.status === 'open' ? 'warn' : x.status === 'fixed' ? 'pass' : 'idle', x.status)),
-    h('div', { class: 'small' }, x.text),
-    x.closed ? h('div', { class: 'small muted' }, `Closed: ${x.closed.reason}`) : null,
-    ['open', 'planned'].includes(x.status) ? h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn sm ghost', onclick: () => {
-      const r = h('input', { class: 'input', placeholder: 'Why it will not be fixed' });
-      modal(`Close ${x.id}?`, [h('p', null, 'It stays in the record with your reason and stops waiting for a fix. Nothing is deleted.'), r],
-        (close) => [h('button', { class: 'btn primary', onclick: async () => { if (await api('/api/issue/close', { id: x.id, reason: r.value }, 'Closed')) close(); } }, 'Close it')]);
-    } }, 'Not a problem')) : null)));
+function issueMark(it) {
+  const iss = [...(it.issues || []), ...(it.fixes || [])].map((i) => D().issues[i]).filter((x) => x && ['open', 'unconfirmed'].includes(x.status));
+  return iss.length ? h('div', { class: 'small warn-ink' }, `${iss.map((x) => x.id).join(', ')} waiting for you`) : null;
 }
 
 function iterationDetail(it) {
   const d = D();
   const editable = ['spec', 'design'].includes(it.step);
+  const planning = editable;
   const pipe = it.pipeline ? d.pipelines[it.pipeline] : null;
   const decs = (it.decisions || []).map((x) => d.decisions[x]).filter(Boolean);
   const openUser = decs.filter((x) => x.status === 'open' && x.kind === 'user');
+  const reqs = (it.requirements || []).map((r) => d.requirements[r]).filter(Boolean);
+  const unchecked = new Set(it.verdict?.manual_unchecked || []);
+  const qs = it.questions || [];
+  const unanswered = qs.filter((q) => !q.answer).length;
+  const k = (x) => `it:${it.id}:${x}`;
   return h('div', { class: 'col gap' },
     h('div', { class: 'row wrap' }, h('h1', { class: 'grow' }, `${it.id} · ${it.title}`), stepChip(it), askBtn(it.id)),
     stepBar(it.step, it),
-    it.description ? h('div', { class: 'quote' }, h('div', { class: 'muted small' }, 'What you asked for'), it.description) : null,
     h('div', { class: 'row wrap' }, nextStepFor(it, latestRunOf(it)), jobChip(`draft:${it.id}`, 'Claude is drafting')),
-    (it.requirements || []).map((r) => reqCard(d.requirements[r], editable)),
-    it.design ? designCard(it) : null,
-    decs.length ? h('div', { class: 'card' }, h('h2', null, 'Decisions'), decisionTable(decs, true)) : null,
-    pipe && deep('intermediate') ? pipelineSummary(it, pipe) : null,
     it.step === 'design' ? h('div', { class: 'card approve' },
       h('div', { class: 'grow' }, openUser.length ? `Decide ${openUser.map((x) => x.id).join(', ')} first.` :
-        pipe?.check?.errors?.length ? `The pipeline has problems: ${pipe.check.errors.join('; ')}` : 'Approve the requirement, the design and the pipeline as they are. Nothing is built before this.'),
+        pipe?.check?.errors?.length ? `The pipeline has problems: ${pipe.check.errors.join('; ')}` : 'Nothing is built before you approve.'),
       h('button', { class: 'btn', onclick: () => api('/api/it/draft', { id: it.id }, 'Redrafting…') }, 'Redraft'),
       h('button', { class: 'btn primary', disabled: !!openUser.length || !!pipe?.check?.errors?.length,
         onclick: () => api('/api/it/approve', { id: it.id, build: true }, 'Approved; the build started') }, 'Approve and build')) : null,
-    it.explanation ? h('div', { class: 'card' }, h('h2', null, 'How it was built'), md(it.explanation),
-      (it.deviations || []).length ? h('div', null, h('div', { class: 'subhead' }, 'Where it departs from the design'), h('ul', null, it.deviations.map((x) => h('li', null, x)))) : null) : null,
-    (it.questions || []).length ? h('div', { class: 'card' }, h('h2', null, 'Questions from the agents'),
-      it.questions.map((q) => h('div', { class: 'note2' }, h('b', null, `${q.id} · ${q.agent}: `), q.text, h('div', { class: q.answer ? 'resolved' : 'muted' }, q.answer ? '→ ' + q.answer : 'waiting for your answer (Status)')))) : null,
-    spendCard(it.version, it.id),
+    unanswered ? section(k('q'), 'Questions from the agents', () => qs.map((q) => h('div', { class: 'note2' }, h('b', null, `${q.id} · ${q.agent}: `), q.text,
+      h('div', { class: q.answer ? 'resolved' : 'muted' }, q.answer ? '→ ' + q.answer : 'answer it in Status'))), { badge: chip('warn', `${unanswered} waiting`) }) : null,
+    iterationIssues(it),
+    (it.needs || []).length ? section(k('needs'), 'Needs from you', () => needsBox(it), { open: it.step === 'validate', badge: it.needs.length }) : null,
+    it.description ? section(k('ask'), 'What you asked for', h('div', { class: 'quote' }, it.description), { open: planning, peek: it.description.slice(0, 90) }) : null,
+    reqs.length ? section(k('reqs'), reqs.length > 1 ? 'Requirements' : 'Requirement', () => reqs.map((r) => reqCard(r, editable, unchecked)),
+      { open: planning, badge: reqs.map((r) => reqChip(r, unchecked)) }) : null,
+    it.design ? section(k('design'), 'How it will work', () => designCard(it), { open: planning, peek: it.design.summary?.slice(0, 90),
+      actions: askBtn(it.id, 'Ask') }) : null,
+    decs.length ? section(k('decs'), 'Decisions', () => decisionTable(decs, true), { open: planning && decs.some((x) => x.status === 'open'),
+      badge: decs.some((x) => x.status === 'open') ? chip('warn', `${decs.filter((x) => x.status === 'open').length} to decide`) : decs.length }) : null,
+    pipe && deep('intermediate') ? section(k('pipe'), `Pipeline · ${pipe.doc.template}`, () => pipelineSummary(it, pipe), { open: false,
+      actions: h('button', { class: 'btn sm ghost', onclick: () => { UI.it = it.id; location.hash = 'pipeline'; } }, 'Open') }) : null,
+    it.explanation ? section(k('built'), 'How it was built', () => [md(it.explanation),
+      (it.deviations || []).length ? h('div', null, h('div', { class: 'subhead' }, 'Where it departs from the design'), h('ul', null, it.deviations.map((x) => h('li', null, x)))) : null],
+    { open: false, peek: (it.explanation.replace(/[*#`]/g, '').split('\n').find((l) => l.trim()) || '').slice(0, 90), badge: (it.deviations || []).length ? `${it.deviations.length} departure(s)` : null }) : null,
+    qs.length && !unanswered ? section(k('q'), 'Questions from the agents', () => qs.map((q) => h('div', { class: 'note2' }, h('b', null, `${q.id} · ${q.agent}: `), q.text,
+      h('div', { class: 'resolved' }, '→ ' + q.answer))), { open: false, badge: qs.length }) : null,
+    section(k('tok'), 'Tokens', () => spendCard(it.version, it.id), { open: false }),
     !['done', 'dropped'].includes(it.step) && !it.legacy ? h('div', { class: 'row' }, h('div', { class: 'grow' }),
       h('button', { class: 'btn sm ghost danger', onclick: () => dropDialog(it) }, 'Drop this iteration')) : null);
+}
+
+function reqChip(r, unchecked) {
+  const un = (r.acceptance || []).filter((c) => unchecked?.has(c.id)).length;
+  if (un) return chip('warn', `${r.id}: ${un} not checked by you`);
+  return chip(r.status === 'passing' ? 'pass' : r.status === 'failing' ? 'fail' : 'idle', `${r.id} ${r.status}`);
 }
 
 function dropDialog(it) {
@@ -284,16 +324,16 @@ function dropDialog(it) {
       if (await api('/api/it/drop', { id: it.id, reason: why.value }, 'Dropped')) close(); } }, 'Drop')]);
 }
 
-function reqCard(r, editable) {
+function reqCard(r, editable, unchecked) {
   if (!r) return null;
-  return h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('h2', { class: 'grow' }, `${r.id} · ${r.title}`), chip(r.status === 'passing' ? 'pass' : r.status === 'failing' ? 'fail' : 'idle', r.status),
+  return h('div', { class: 'req' },
+    h('div', { class: 'row' }, h('h3', { class: 'grow' }, `${r.id} · ${r.title}`),
       editable ? h('button', { class: 'btn sm', onclick: () => editReq(r) }, 'Edit') : null, askBtn(r.id)),
-    r.description ? h('p', { class: 'ink2' }, r.description) : null,
-    h('div', { class: 'subhead' }, 'Acceptance criteria'),
+    r.description && deep('intermediate') ? h('p', { class: 'ink2 small' }, r.description) : null,
     h('table', { class: 't' }, h('tbody', null, (r.acceptance || []).map((c) => h('tr', null,
-      h('td', { class: 'mono nowrap' }, c.id), h('td', null, c.text),
-      h('td', { class: 'nowrap' }, chip('idle', c.check === 'test' ? 'automated test' : c.check === 'manual' ? 'you try it' : 'code review')))))));
+      h('td', { class: 'mono nowrap' }, c.id.split('.').pop()), h('td', null, c.text),
+      h('td', { class: 'nowrap' }, unchecked?.has(c.id) ? chip('warn', 'not checked by you') :
+        chip('idle', c.check === 'test' ? 'test' : c.check === 'manual' ? 'you try it' : 'review')))))));
 }
 
 function editReq(r) {
@@ -310,15 +350,16 @@ function editReq(r) {
 
 function designCard(it) {
   const ds = it.design;
-  return h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'How it will work'), askBtn(it.id, 'Ask about the design')),
-    h('p', null, ds.summary),
+  return h('div', { class: 'col' },
+    h('p', { class: 'nomargin' }, ds.summary),
     ds.diagram?.nodes?.length ? flowDiagram(ds.diagram, { perRow: 2 }) : null,
-    ds.approach && deep('intermediate') ? md(ds.approach) : null,
-    ds.files?.length && deep('intermediate') ? h('div', null, h('div', { class: 'subhead' }, 'Files'),
+    ds.approach && deep('intermediate') ? section(`it:${it.id}:approach`, 'Approach', () => md(ds.approach), { open: false, cls: 'sub' }) : null,
+    ds.files?.length && deep('intermediate') ? section(`it:${it.id}:files`, 'Files', () =>
       h('div', { class: 'files' }, ds.files.map((f) => h('div', { class: f.change === 'new' ? 'new' : f.change === 'delete' ? 'del' : 'mod' },
-        `${f.change === 'new' ? '+' : f.change === 'delete' ? '−' : '~'} ${f.path}`, f.note ? h('span', { class: 'muted' }, '  ' + f.note) : null)))) : null,
-    ds.tests?.length && deep('expert') ? h('div', null, h('div', { class: 'subhead' }, 'Planned tests'), h('ul', { class: 'mono small' }, ds.tests.map((t) => h('li', null, t)))) : null);
+        `${f.change === 'new' ? '+' : f.change === 'delete' ? '−' : '~'} ${f.path}`, f.note ? h('span', { class: 'muted' }, '  ' + f.note) : null))),
+    { open: false, cls: 'sub', badge: ds.files.length }) : null,
+    ds.tests?.length && deep('expert') ? section(`it:${it.id}:tests`, 'Planned tests', () => h('ul', { class: 'mono small' }, ds.tests.map((t) => h('li', null, t))),
+      { open: false, cls: 'sub', badge: ds.tests.length }) : null);
 }
 
 // a left-to-right flow of the design's parts (layered by the edges)
@@ -402,15 +443,16 @@ function flowDiagram(g, opts = {}) {
   const name = (id) => nodes.find((n) => n.id === id)?.label || id;
   const notes = [...legend.map((e, k) => h('li', null, h('span', { class: 'fnum' }, k + 1), h('span', null, h('b', null, `${name(e.from)} → ${name(e.to)}`), ': ', e.label))),
     ...self.filter((e) => e.label).map((e) => h('li', null, h('span', { class: 'fnum' }, '↻'), h('span', null, h('b', null, name(e.from)), ': ', e.label)))];
-  return h('div', { class: 'flow-box' }, h('div', { class: 'flow-wrap' }, svg), notes.length ? h('ol', { class: 'flow-legend' }, notes) : null);
+  const legend2 = notes.length ? h('ol', { class: 'flow-legend' }, notes) : null;
+  // a long list of what flows goes under a fold: the numbers on the drawing still show each label on hover
+  return h('div', { class: 'flow-box' }, h('div', { class: 'flow-wrap' }, svg), notes.length > 5
+    ? h('details', { class: 'flow-more' }, h('summary', null, `What flows between them · ${notes.length}`), legend2) : legend2);
 }
 
 function pipelineSummary(it, pipe) {
   const est = D().kit ? estimateFor(pipe.doc) : null;
-  return h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('h2', { class: 'grow' }, `Pipeline · template ${pipe.doc.template}`),
-      est ? h('span', { class: 'muted small' }, `estimated ${tok(est)} tokens`) : null,
-      h('button', { class: 'btn sm', onclick: () => { UI.it = it.id; location.hash = 'pipeline'; } }, 'Open')),
+  return h('div', null,
+    est ? h('div', { class: 'muted small' }, `estimated ${tok(est)} tokens`) : null,
     h('table', { class: 't' }, h('tbody', null,
       (pipe.doc.agents || []).map((a) => h('tr', null, h('td', { class: 'mono' }, a.id), h('td', null, a.name), h('td', null, a.role === 'tests' ? 'writes the tests' : 'builds'),
         h('td', { class: 'mono small' }, a.assignee === 'user' ? 'you' : `${a.model} · ${a.effort}`), h('td', { class: 'mono small' }, (a.owns || []).join(', ') || 'any file'),
@@ -452,8 +494,8 @@ function viewDecisions() {
         ['superseded', 'Replaced'], ['withdrawn', 'Withdrawn'], ['all', `All · ${count('all')}`]].map(([v, l]) =>
         h('button', { class: (status === v ? 'on' : '') + (v === 'open' && pending ? ' pend' : ''), onclick: () => { f.status = v; render(); } }, l))),
       h('div', { class: 'grow' }),
-      seg('kind', f.kind, [['all', 'Any type'], ['user', 'Yours'], ['implementation', 'Implementation'], ['warning', 'Warnings']])),
-    deep('intermediate') ? h('p', { class: 'muted small' }, 'Yours: they change what can be seen from outside the product (behaviour, interfaces, performance, cost, anything irreversible). Implementation: how the result is reached; Claude decided them with a reason and you can reopen any of them. Warnings: each one you accept is recorded with your reason.') : null,
+      seg('kind', f.kind, [['all', 'Any type'], ['user', 'Yours'], ['implementation', 'Implementation'], ['warning', 'Warnings']]),
+      hint('Yours: they change what can be seen from outside the product (behaviour, interfaces, cost, anything irreversible). Implementation: how the result is reached; Claude decided them with a reason and you can reopen any. Warnings: each one you accept is recorded with your reason.')),
     sel ? h('div', { class: 'split' }, h('div', { class: 'list-pane wide' }, table),
       h('div', { class: 'detail-pane' }, h('div', { class: 'row' }, h('div', { class: 'grow' }),
         h('button', { class: 'btn sm ghost', title: 'Close', onclick: () => { UI.decSel = null; render(); } }, '×')), decisionDetail(sel)))
@@ -527,7 +569,8 @@ function viewVersions() {
     h('div', { class: 'vtl' }, vs.map((v) => h('button', { class: 'vchip' + (v.id === sel.id ? ' on' : '') + (v.status === 'active' ? ' cur' : ''),
       onclick: () => { UI.verSel = v.id; render(); } }, `${v.label || v.id}`, h('span', { class: 'muted small' }, ' ' + v.status)))),
     versionCard(sel),
-    kitCard(),
+    section('ver-kit', D().kit ? `Kit · ${D().kit.name} ${D().kit.version}` : 'Kit', () => kitCard(), { open: false,
+      badge: D().kit?.upgrade?.changed ? chip('warn', 'upgrade available') : null }),
     legacyRuns());
 }
 
@@ -599,9 +642,9 @@ function newVersionDialog() {
 
 function kitCard() {
   const k = D().kit;
-  if (!k) return h('div', { class: 'card' }, h('h2', null, 'Kit'), h('p', { class: 'muted' }, 'This project has no kit: forge.py kit use <name>.'));
+  if (!k) return h('p', { class: 'muted' }, 'This project has no kit: forge.py kit use <name>.');
   const up = k.upgrade;
-  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, `Kit · ${k.name} ${k.version}`),
+  return h('div', null, h('div', { class: 'row' }, h('div', { class: 'grow' }),
     up?.changed ? h('button', { class: 'btn sm', onclick: () => api('/api/kit/upgrade', {}, 'Kit upgraded') }, `Upgrade to ${up.available}`) : chip('pass', 'up to date')),
   h('p', { class: 'ink2' }, k.description),
   deep('intermediate') ? h('div', { class: 'kvgrid' },
@@ -615,10 +658,8 @@ function kitCard() {
 function legacyRuns() {
   const legacy = Object.values(D().iterations).filter((x) => x.legacy);
   if (!legacy.length) return null;
-  return h('div', { class: 'card' }, h('h2', null, 'History from Forge v1'),
-    h('p', { class: 'muted small' }, 'Versions built before the move to iterations. Their runs, requirements and decisions are kept as they were.'),
-    h('table', { class: 't' }, h('tbody', null, legacy.map((x) => h('tr', null, h('td', { class: 'mono' }, x.id), h('td', null, x.title),
-      h('td', { class: 'small' }, (x.runs || []).join(', ')), h('td', null, stepChip(x)))))));
+  return section('ver-legacy', 'History from Forge v1', () => h('table', { class: 't' }, h('tbody', null, legacy.map((x) => h('tr', null, h('td', { class: 'mono' }, x.id), h('td', null, x.title),
+      h('td', { class: 'small' }, (x.runs || []).join(', ')), h('td', null, stepChip(x)))))), { open: false, badge: legacy.length });
 }
 
 // Where the tokens went, by phase. Planning includes Claude Code sessions opened in the project folder.
@@ -632,15 +673,13 @@ function spendCard(vid, iid) {
   if (!ph) return null;
   const max = Math.max(1, ...Object.values(ph).map((x) => x.weighted));
   const rows = Object.keys(PHASE_LABEL).map((k) => h('div', { class: 'spend-row' },
-    h('div', { class: 'spend-k' }, h('b', null, PHASE_LABEL[k]), h('div', { class: 'small muted' }, PHASE_HINT[k])),
+    h('div', { class: 'spend-k', title: PHASE_HINT[k] }, h('b', null, PHASE_LABEL[k])),
     h('div', { class: 'spend-bar' }, h('div', { class: 'fill ph-' + k, style: { width: (100 * ph[k].weighted / max) + '%' } })),
     h('div', { class: 'spend-v' }, h('b', null, tok(ph[k].weighted)), h('div', { class: 'small muted' }, `${tok(ph[k].total)} all`)),
     deep('intermediate') ? h('div', { class: 'small muted spend-parts' }, Object.entries(ph[k].parts).map(([p, x]) => `${p} ${tok(x.weighted)}`).join(' · ')) : null));
-  return h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('h2', { class: 'grow' }, iid ? `Tokens of ${iid} by phase` : `Where the tokens went · version ${versionOf(vid).label || ''}`),
+  return h('div', { class: 'spend' },
+    h('div', { class: 'row' }, h('div', { class: 'subhead grow' }, iid ? 'By phase' : `By phase · version ${versionOf(vid).label || ''}`),
+      hint('Cost-weighted tokens (cache reads 0.1×, output 5×); all tokens below each. Planning includes Claude Code sessions opened in the project folder, read from their transcripts.'),
       iid ? null : h('button', { class: 'btn sm ghost', title: 'Read the Claude Code sessions of this folder now', onclick: () => api('/api/usage/import', {}, (r) => r.changed ? 'Sessions read' : 'No new session activity') }, 'Refresh sessions')),
-    h('div', { class: 'small muted' }, 'Cost-weighted tokens (cache reads 0.1×, output 5×), with all tokens below each.'),
-    rows,
-    iid ? null : h('div', { class: 'small muted' }, sp.sessions ? `${sp.sessions} Claude Code transcript(s) counted.` : 'No Claude Code session in the project folder yet.',
-      ' Sessions are read from Claude Code\'s transcripts of this folder; open Claude Code in the project folder so its planning is counted.'));
+    rows);
 }

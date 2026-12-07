@@ -20,9 +20,9 @@ function viewPipeline() {
     h('div', { class: 'toolbar' }, h('h1', null, 'Pipeline'), itPicker(its, it), h('div', { class: 'grow' }),
       run ? h('span', { class: 'row' }, chip(RUN_STATE[run.state] || 'idle', `${run.id} ${run.state}`),
         run.started ? h('span', { class: 'muted small' }, 'started ', h('span', { 'data-since': run.started }, rel(run.started))) : null) : null,
+      hint(editable ? 'This is the plan Claude drafted. You can change any block before approving the design.'
+        : 'Updated live while the build runs. Click a block to see what it is doing.'),
       runControls(it, run)),
-    h('p', { class: 'muted small' }, editable ? 'This is the plan Claude drafted. You can change any block before approving the design.'
-      : 'Updated live while the build runs. Click a block to see what it is doing.'),
     h('div', { class: 'dag-wrap' }, dag(pipe, states)),
     UI.block ? blockDetail(it, pipe, UI.block, states, detail, editable, run) : null,
     run && detail ? runLog(detail) : null);
@@ -52,7 +52,7 @@ function blockStates(pipe, detail) {
     switch (e.kind) {
       case 'agent_started': if (a) { a.state = 'active'; a.loops.push('active'); a.live = 0; a.last = `loop ${e.loop} started`; } break;
       case 'agent_activity': if (a) { a.activity.push(e); a.last = e.text; a.live = e.live_tokens || a.live; } break;
-      case 'agent_finished': if (a) { a.tokens += totalTok(e.usage); a.live = 0; a.state = 'checking'; a.last = e.error || 'checking…'; } break;
+      case 'agent_finished': if (a) { a.tokens += totalTok(e.usage); a.weighted = (a.weighted || 0) + wTok(e.usage); a.live = 0; a.state = 'checking'; a.last = e.error || 'checking…'; } break;
       case 'agent_feedback': if (a) { a.loops[a.loops.length - 1] = 'fail'; a.state = 'idle'; a.last = 'tests failed; looping'; } break;
       case 'agent_done': if (a) { a.loops[a.loops.length - 1] = 'pass'; a.state = 'pass'; a.last = 'done'; } break;
       case 'agent_failed': if (a) { if (a.loops.length) a.loops[a.loops.length - 1] = 'fail'; a.state = 'fail'; a.last = e.reason; } break;
@@ -62,7 +62,7 @@ function blockStates(pipe, detail) {
       case 'budget_hit': if (a) { a.state = 'warn'; a.last = 'paused: budget'; } break;
       case 'check_started': if (c) { c.state = 'active'; } break;
       case 'check_result':
-        if (c) { c.state = e.ok ? 'pass' : 'fail'; c.loops.push(e.ok ? 'pass' : 'fail'); c.results.push(e); c.tokens += totalTok(e.usage); }
+        if (c) { c.state = e.ok ? 'pass' : 'fail'; c.loops.push(e.ok ? 'pass' : 'fail'); c.results.push(e); c.tokens += totalTok(e.usage); c.weighted = (c.weighted || 0) + wTok(e.usage); }
         else if (a && e.check === 'tests-exist') a.testsCheck = e;
         break;
       default: break;
@@ -113,7 +113,7 @@ function dag(pipe, states) {
       h('div', { class: 'mono small muted' }, isAgent ? (b.assignee === 'user' ? 'built by you' : `${b.model} · ${b.effort}`) : (b.kind === 'script' ? (b.run || []).join(', ') + ' · 0 tokens' : `${b.model} · ${b.effort}`)),
       h('div', { class: 'small nlast' }, s.state === 'active' ? h('span', { class: 'pulse' }, '● ') : null, s.last || (s.results?.length ? `${s.results.length} run(s)` : 'waiting')),
       h('div', { class: 'row small' }, h('div', { class: 'loops' }, (s.loops || []).map((x) => h('span', { class: x }))), h('div', { class: 'grow' }),
-        (s.tokens || s.live) ? h('span', { class: 'mono' }, tok((s.tokens || 0) + (s.live || 0))) : null))));
+        (s.tokens || s.live) ? h('span', { class: 'mono' }, tok((s.weighted || 0) + (s.live || 0))) : null))));
   }
   return wrap;
 }
@@ -126,26 +126,32 @@ function blockDetail(it, pipe, id, states, detail, editable, run) {
   const cap = D().config.runner?.block_token_cap;
   if (a) {
     const report = detail ? Object.entries(detail.reports || {}).filter(([k]) => k.startsWith(id + '-loop')).map(([, v]) => v).pop() : null;
-    return h('div', { class: 'grid2' },
-      h('div', { class: 'card' },
+    const k = (x) => `pl:${id}:${x}`;
+    const running = s.state === 'active';
+    return h('div', { class: 'col gap' },
+      h('div', { class: 'card col' },
         h('div', { class: 'row' }, h('h2', { class: 'grow' }, `${a.id} · ${a.name}`), chip(s.state === 'pass' ? 'pass' : s.state === 'fail' ? 'fail' : s.state === 'active' ? 'active' : s.state === 'warn' ? 'warn' : 'idle', s.state === 'idle' ? 'waiting' : s.state),
           run ? askBtn(`${run.id}/${a.id}`) : null),
         h('div', { class: 'kvgrid' },
           kv('Task', (a.requirements || []).join(', ') || '–'),
+          kv('Model', a.assignee === 'user' ? 'you build this block' : `${a.model} · ${a.effort}`),
+          kv('Tokens', h('span', null, h('b', null, tok((s.weighted || 0) + (s.live || 0))), cap ? h('span', { class: 'muted' }, ` of ${tok(cap)} cap per loop`) : null,
+            s.tokens ? h('span', { class: 'muted small' }, ` · ${tok(s.tokens)} all`) : null, hint('Cost-weighted: cache reads 0.1×, output 5×. The cap counts these.')))),
+        section(k('setup'), 'Setup', () => h('div', { class: 'kvgrid' },
           kv('Role', a.role === 'tests' ? 'writes the tests before anything is built' : 'builds'),
           kv('Runs after', (a.after || []).join(', ') || 'first'),
           kv('May change', h('span', { class: 'mono small' }, (a.owns || []).join(', ') || 'any file')),
           a.role !== 'tests' && forbidden.length ? kv('May not change', h('span', { class: 'mono small' }, forbidden.join(', '))) : null,
-          kv('Model', a.assignee === 'user' ? 'you build this block' : `${a.model} · ${a.effort}`),
-          a.instructions ? kv('Your instructions', a.instructions) : null,
-          kv('Tokens', h('span', null, tok(s.tokens + (s.live || 0)), cap ? h('span', { class: 'muted' }, ` of ${tok(cap)} cap per loop`) : null))),
-        editable ? h('button', { class: 'btn sm mt', onclick: () => editBlock(it, a) }, 'Change this block') : null,
-        report?.explanation && deep('intermediate') ? h('div', null, h('div', { class: 'subhead' }, 'What it says it did'), md(report.explanation)) : null),
-      h('div', { class: 'card' }, h('h2', null, 'Activity'),
-        s.activity?.length ? h('div', { class: 'log' }, s.activity.slice(-60).reverse().map((e) => h('div', { class: 'e2' }, h('span', { class: 'mono muted' }, clock(e.ts)), h('span', null, e.text))))
+          a.instructions ? kv('Your instructions', a.instructions) : null), { open: editable, cls: 'sub',
+          actions: editable ? h('button', { class: 'btn sm', onclick: () => editBlock(it, a) }, 'Change') : null }),
+        report?.explanation && deep('intermediate') ? section(k('said'), 'What it says it did', () => md(report.explanation), { open: false, cls: 'sub' }) : null,
+        (report?.needs || []).length ? section(k('needs'), 'Needs from you', () => h('ul', null, report.needs.map((n) => h('li', null, h('b', null, n.what), n.why ? ' · ' + n.why : ''))),
+          { cls: 'sub', badge: chip('warn', String(report.needs.length)) }) : null,
+        section(k('act'), 'Activity', () => [s.activity?.length ? h('div', { class: 'log' }, s.activity.slice(-60).reverse().map((e) => h('div', { class: 'e2' }, h('span', { class: 'mono muted' }, clock(e.ts)), h('span', null, e.text))))
           : h('div', { class: 'muted' }, 'Nothing yet.'),
         detail && deep('expert') ? h('div', { class: 'row wrap mt' }, (detail.prompts || []).filter((p) => p.startsWith(a.id + '-')).map((p) =>
-          h('button', { class: 'btn sm ghost', onclick: async () => modal(p, h('pre', { class: 'prompt' }, await getText(`/api/run/${detail.meta.id}/prompts/${p}`) || '')) }, p))) : null));
+          h('button', { class: 'btn sm ghost', onclick: async () => modal(p, h('pre', { class: 'prompt' }, await getText(`/api/run/${detail.meta.id}/prompts/${p}`) || '')) }, p))) : null],
+        { open: running, cls: 'sub', peek: s.last || '' })));
   }
   if (c) {
     const last = s.results?.[s.results.length - 1];
@@ -181,7 +187,7 @@ function editBlock(it, a) {
 
 const EVENT_TEXT = {
   run_started: 'Run started', runner_started: 'Runner started', runner_resumed: 'Runner resumed', runner_exited: 'Runner stopped: waiting for you',
-  agent_started: (e) => `${e.agent} loop ${e.loop} started (${e.model})`, agent_finished: (e) => `${e.agent} finished loop ${e.loop} · ${tok(totalTok(e.usage))} tokens`,
+  agent_started: (e) => `${e.agent} loop ${e.loop} started (${e.model})`, agent_finished: (e) => `${e.agent} finished loop ${e.loop} · ${tok(wTok(e.usage))} tokens (${tok(totalTok(e.usage))} all)`,
   agent_feedback: (e) => `${e.agent}: tests still failing, loop ${e.loop + 1}`, agent_done: (e) => `${e.agent} passed`, agent_failed: (e) => `${e.agent} failed: ${e.reason}`,
   agent_question: (e) => `${e.agent} asked you ${e.question}`, agent_unblocked: (e) => `${e.agent} got its answer`,
   check_result: (e) => `${e.check} on ${e.agent}: ${e.ok ? 'passing' : 'failing'}${e.failed?.length ? ' (' + e.failed.length + ' failing)' : ''}`,
@@ -191,7 +197,8 @@ const EVENT_TEXT = {
 };
 function runLog(detail) {
   const ev = detail.events.filter((e) => e.kind !== 'agent_activity' && e.kind !== 'check_started').slice(-80).reverse();
-  return h('div', { class: 'card' }, h('h2', null, `Run log · ${detail.meta.id}`),
+  return section('pl-log', `Run log · ${detail.meta.id}`, () =>
     h('div', { class: 'log' }, ev.map((e) => { const t = EVENT_TEXT[e.kind];
-      return h('div', { class: 'e2' }, h('span', { class: 'mono muted' }, clock(e.ts)), h('span', null, typeof t === 'function' ? t(e) : t || e.kind)); })));
+      return h('div', { class: 'e2' }, h('span', { class: 'mono muted' }, clock(e.ts)), h('span', null, typeof t === 'function' ? t(e) : t || e.kind)); })),
+  { open: false, badge: ev.length });
 }

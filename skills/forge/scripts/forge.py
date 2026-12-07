@@ -160,8 +160,15 @@ def cmd_version(a):
 # ---------------------------------------------------------------- decisions
 def cmd_issue(a):
     L.need_ledger()
-    L.close_issue(a.id, a.reason)
-    print(f"{a.id} closed (kept in the record with your reason)")
+    if a.sub == "close":
+        L.close_issue(a.id, a.reason)
+        print(f"{a.id} closed (kept in the record with your reason)")
+    elif a.sub == "confirm":
+        L.confirm_issue(a.id)
+        print(f"{a.id} fixed: you saw it gone")
+    elif a.sub == "reopen":
+        L.reopen_issue(a.id, a.text)
+        print(f"{a.id} open again; plan a fix with `forge.py it new \"…\" --fix {a.id}` (the draft sees what was tried)")
 
 
 def cmd_withdraw(a):
@@ -260,10 +267,17 @@ def build_parser():
     s.add_argument("--expires", help="for an accepted warning: the version label at which it must be looked at again")
     s.set_defaults(fn=cmd_decide)
 
-    s = sub.add_parser("issue", help="issues: close one that will not be fixed").add_subparsers(dest="sub", required=True)
-    s = s.add_parser("close")
+    iss = sub.add_parser("issue", help="issues: close, confirm fixed, reopen").add_subparsers(dest="sub", required=True)
+    s = iss.add_parser("close", help="it will not be fixed (kept with the reason)")
     s.add_argument("id")
     s.add_argument("--reason", required=True)
+    s.set_defaults(fn=cmd_issue)
+    s = iss.add_parser("confirm", help="you saw it gone after its fix was accepted")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_issue)
+    s = iss.add_parser("reopen", help="it still happens after its fix")
+    s.add_argument("id")
+    s.add_argument("--text", required=True, help="what still happens")
     s.set_defaults(fn=cmd_issue)
 
     s = sub.add_parser("withdraw", help="a decision that no longer applies (kept with the reason, no longer pending)")

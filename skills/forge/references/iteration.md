@@ -39,6 +39,13 @@ Resume after an answer, a budget change or a crash: `forge.py run exec --resume 
 - The user tries the build (the integration worktree path is on the board; the kit's `validation_media` says how).
 - `--ok` merges the integration branch into their current branch (which must be clean) with the iteration's title as the message, then deletes the run's branches and worktrees.
 - `--issue "…"` records `ISS-…`; a fix iteration follows.
+- A fix is not proven by passing tests: the tests often replace the very service that failed. When accepting a fix,
+  `--gone ISS-…` says the user saw the problem gone in the running build. Without it the issue becomes `unconfirmed`
+  and waits on Status for "It is gone" (`forge.py issue confirm`) or "Still happens" (`forge.py issue reopen --text`).
+  A reopened issue keeps its `attempts`, and the next fix's draft is told what was tried.
+- Builders list in `needs` what the real thing depends on (an API key, an account). The validation dialog shows it;
+  values for environment variables are kept in `~/.forge/env/<project>.json` (outside both repositories, mode 600)
+  and passed only to Try it, never to the tests.
 
 ### Where the build lives until it is accepted
 

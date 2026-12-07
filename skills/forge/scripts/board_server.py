@@ -54,6 +54,7 @@ def ledger_etag():
     h.update(json.dumps(JOBS, sort_keys=True, default=str).encode())
     h.update(str(_cli["logged_in"]).encode())
     h.update(json.dumps({i: [t["port"], try_alive(t)] for i, t in TRIES.items()}).encode())
+    h.update(json.dumps(sorted(L.try_env())).encode())
     return h.hexdigest()[:16]
 
 
@@ -117,6 +118,7 @@ def build_state():
         "notes": L.entities("notes"), "knowledge": L.entities("knowledge"), "docs": docs, "pipelines": pipelines_state(), "runs": runs_state(),
         "kit": kit_state(), "consultations": chat.open_consultations(), "jobs": dict(JOBS), "tags": tags,
         "pending_builds": L.pending_builds(), "tries": {i: try_info(i, t) for i, t in TRIES.items()},
+        "try_env": sorted(L.try_env()),
         "spend": {vid: usage.breakdown(vid) for vid in L.entities("versions")},
         "cli": {"logged_in": cli_status()}, "ledger_check": rep.as_dict(),
         "discussions": {os.path.basename(f)[:-6]: L.read_jsonl(f) for f in glob.glob(L.p("discussions", "*.jsonl"))},
@@ -301,7 +303,7 @@ def try_start(b):
         log.flush()
         import subprocess
         proc = subprocess.Popen(argv, cwd=build["worktree"], stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PORT": str(port)})
+                                env={**os.environ, **L.try_env(), "PYTHONDONTWRITEBYTECODE": "1", "PORT": str(port)})
         t = TRIES[iid] = {"proc": proc, "port": port, "url": url, "worktree": build["worktree"], "run": build["run"],
                           "includes": build["stacked_on"] + [iid], "started": L.now(), "argv": argv, "log": log_path}
     if url:  # wait until it answers, or report why it did not start
@@ -318,6 +320,12 @@ def try_start(b):
             except OSError:
                 time.sleep(0.25)
     return try_info(iid, t)
+
+
+def try_env(b):
+    """Set (or clear, with an empty value) a variable Try it passes to the build. Values never come back to the page."""
+    need(b, "name")
+    return {"names": L.set_try_env(b["name"].strip(), b.get("value") or "")}
 
 
 def try_stop(b):
@@ -359,7 +367,7 @@ def it_validate(b):
     need(b, "id")
     if b.get("ok"):
         stop_try(b["id"])  # its folder goes away once merged
-    res = IT.validate(b["id"], ok=bool(b.get("ok")), issue=b.get("issue"), note=b.get("note"), manual=b.get("manual"))
+    res = IT.validate(b["id"], ok=bool(b.get("ok")), issue=b.get("issue"), note=b.get("note"), manual=b.get("manual"), gone=b.get("gone"))
     if b.get("ok") and b.get("review", True):
         job(f"review:{b['id']}", "explaining", b["id"], lambda: IT.review(b["id"]))
     return res
@@ -421,6 +429,18 @@ def usage_import(b):
 def issue_close(b):
     need(b, "id", "reason")
     L.close_issue(b["id"], b["reason"])
+    return {}
+
+
+def issue_confirm(b):
+    need(b, "id")
+    L.confirm_issue(b["id"])
+    return {}
+
+
+def issue_reopen(b):
+    need(b, "id", "text")
+    L.reopen_issue(b["id"], b["text"])
     return {}
 
 
@@ -631,7 +651,8 @@ POSTS = {
     "/api/it/new": it_new, "/api/it/draft": it_draft, "/api/it/approve": it_approve, "/api/it/answer": it_answer,
     "/api/it/validate": it_validate, "/api/it/review": it_review, "/api/it/drop": it_drop,
     "/api/run/start": run_start, "/api/run/resume": run_resume, "/api/it/rebuild": it_rebuild, "/api/it/test_change": it_test_change,
-    "/api/try/start": try_start, "/api/try/stop": try_stop, "/api/withdraw": withdraw, "/api/issue/close": issue_close, "/api/usage/import": usage_import,
+    "/api/try/start": try_start, "/api/try/stop": try_stop, "/api/withdraw": withdraw, "/api/issue/close": issue_close,
+    "/api/issue/confirm": issue_confirm, "/api/issue/reopen": issue_reopen, "/api/try/env": try_env, "/api/usage/import": usage_import,
     "/api/chat/apply": chat_apply, "/api/chat/discard": chat_discard,
     "/api/knowledge/edit": knowledge_edit, "/api/knowledge/delete": knowledge_delete,
     "/api/decide": decide, "/api/reopen": reopen,

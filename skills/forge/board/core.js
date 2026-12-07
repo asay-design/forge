@@ -47,6 +47,8 @@ const UI = {
   block: null,                           // block selected in Pipeline
   docBlock: null, docTag: '',            // How it works
   decSel: null, decFilter: { kind: 'all', status: 'auto', iteration: 'all' },
+  issSel: null, issFilter: { status: 'auto', scope: 'version' },
+  howMode: null, howFind: '',
   verSel: null, compareWith: '',
   chatOpen: store.get('chatOpen', window.innerWidth > 1100 ? '1' : '0') === '1', chatRef: null, chatConsult: null, chatDraft: '',
   drafts: {},                            // unsent text per field key
@@ -58,8 +60,9 @@ const VIEWS = [
   ['status', 'Status', 'status'],
   ['plan', 'Plan', 'list'],
   ['pipeline', 'Pipeline', 'pipeline'],
-  ['how', 'How it works', 'blocks'],
+  ['how', 'How it works', 'gear'],
   ['decisions', 'Decisions', 'fork'],
+  ['issues', 'Issues', 'bug'],
   ['knowledge', 'Knowledge', 'book'],
   ['versions', 'Versions', 'tag'],
 ];
@@ -68,6 +71,10 @@ const ICONS_SVG = {
   status: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="3"/>',
   pipeline: '<rect x="2.5" y="9" width="6" height="6" rx="1.5"/><rect x="15.5" y="3" width="6" height="6" rx="1.5"/><rect x="15.5" y="15" width="6" height="6" rx="1.5"/><path d="M8.5 12H11a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 1 14 6h1.5M11 12a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 0 14 18h1.5"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/><circle cx="12" cy="12" r="6.5"/>',
+  bug: '<rect x="7.5" y="8" width="9" height="12" rx="4.5"/><path d="M9.5 8V6.5a2.5 2.5 0 0 1 5 0V8M12 11v9M7.5 13H4M20 13h-3.5M7.5 17.5 4.5 19.5M16.5 17.5l3 2M7.8 10 5 8M16.2 10 19 8"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01" stroke-width="2.2"/>',
   blocks: '<rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="4" width="7" height="6" rx="1.5"/><rect x="8.5" y="14" width="7" height="6" rx="1.5"/><path d="M6.5 10v2h11v-2M12 12v2"/>',
   fork: '<path d="M12 21v-6M12 15 6.5 9.5M12 15l5.5-5.5"/><path d="M5 13V8h5M19 13V8h-5"/>',
   tag: '<path d="M3.5 12.5V4.5h8l9 9-8 8z"/><circle cx="8" cy="9" r="1.5"/>',
@@ -186,6 +193,7 @@ function navMarks(d) {
     pipeline: [mk(runs.filter((r) => r.state === 'fail' && st[its.findIndex((i) => i.id === r.iteration)] === 'err').length, 'bad', 'failed builds'),
       mk(waitingRuns, 'you', 'builds waiting for you'), mk(runs.some((r) => r.state === 'running') ? '●' : 0, 'run', 'building now')],
     decisions: [mk(Object.values(d.decisions).filter((x) => x.status === 'open').length, 'you', 'waiting for your decision')],
+    issues: [mk(Object.values(d.issues).filter((x) => ['open', 'unconfirmed'].includes(x.status)).length, 'you', 'waiting for you: plan a fix or confirm it is gone')],
     knowledge: [mk(Object.values(d.knowledge || {}).filter((k) => k.version === d.config.current_version).length, 'soft', 'taught in this version')],
   };
 }
@@ -203,6 +211,7 @@ function rel(ts) {
 }
 const clock = (ts) => ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
 const tok = (t) => t == null ? '–' : t >= 1000 ? `${Math.round(t / 1000)}k` : String(t);
+const wTok = (u) => u ? Math.round((u.input || 0) + 5 * (u.output || 0) + 0.1 * (u.cache_read || 0) + 1.25 * (u.cache_write || 0)) : 0;  // cost-weighted, as budgets count
 const totalTok = (u) => u ? (u.input || 0) + (u.output || 0) + (u.cache_read || 0) + (u.cache_write || 0) : 0;
 
 function toast(msg, err) {
@@ -298,7 +307,7 @@ function render() {
   const scroll = main.scrollTop;
   main.replaceChildren();
   const fn = { status: viewStatus, plan: viewPlan, pipeline: viewPipeline, how: viewHow, decisions: viewDecisions, knowledge: viewKnowledge,
-    versions: viewVersions }[UI.view] || viewStatus;
+    versions: viewVersions, issues: viewIssues }[UI.view] || viewStatus;
   try { main.append(fn()); } catch (e) { main.append(h('div', { class: 'empty' }, 'This view failed to draw: ' + e.message)); console.error(e); }
   main.scrollTop = scroll;
   renderChat();
@@ -374,12 +383,29 @@ function goto(id) {
   else if (d.iterations[id]) { UI.it = id; UI.version = d.iterations[id].version; location.hash = 'plan'; }
   else if (d.requirements[base]) { UI.it = d.requirements[base].iteration; UI.version = d.requirements[base].version; location.hash = 'plan'; }
   else if (d.versions[id]) { UI.verSel = id; location.hash = 'versions'; }
-  else if (d.issues[id]) { UI.it = d.issues[id].iteration; location.hash = 'plan'; }
+  else if (d.issues[id]) { UI.issSel = id; UI.issFilter.status = 'all'; location.hash = 'issues'; }
   else if (d.notes[id]) { showNote(id); return; }
   else if (d.knowledge?.[id]) { UI.knSel = id; location.hash = 'knowledge'; }
   else if (id.startsWith('RUN-')) { const r = d.runs.find((x) => x.id === id); if (r) { UI.it = r.iteration; location.hash = 'pipeline'; } }
   render();
 }
+
+// A panel that folds: its header stays, the body opens on click. Open or closed is remembered per key
+// (the default applies until the viewer toggles it). `body` may be a function, drawn only when open.
+UI.open = (() => { try { return JSON.parse(store.get('open', '{}')); } catch (e) { return {}; } })();
+function section(key, title, body, o = {}) {
+  const isOpen = key in UI.open ? UI.open[key] : o.open !== false;
+  const toggle = () => { UI.open[key] = !isOpen; store.set('open', JSON.stringify(UI.open)); render(); };
+  return h('section', { class: 'sec' + (isOpen ? ' open' : '') + (o.cls ? ' ' + o.cls : '') },
+    h('div', { class: 'sec-h', onclick: (e) => { if (!e.target.closest('button, a, select, input')) toggle(); } },
+      h('button', { class: 'sec-t', 'aria-expanded': String(isOpen), onclick: toggle }, ic('chev', 'chev'), h('span', null, title)),
+      o.badge != null && o.badge !== false ? h('span', { class: 'sec-b' }, o.badge) : null,
+      !isOpen && o.peek ? h('span', { class: 'sec-peek' }, o.peek) : null,
+      h('div', { class: 'grow' }), o.actions || null),
+    isOpen ? h('div', { class: 'sec-body' }, typeof body === 'function' ? body() : body) : null);
+}
+// a short explanation kept out of the way: hover or tap the (i)
+function hint(text) { return h('span', { class: 'hint', title: text, tabindex: 0, 'aria-label': text }, ic('info')); }
 
 // "Ask Claude about this": opens the chat with this element as the context
 function askBtn(ref, label) {

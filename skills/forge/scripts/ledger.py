@@ -33,7 +33,7 @@ STEPS = ("spec", "design", "build", "validate", "review", "done", "dropped")
 R_STATUS = ("draft", "approved", "building", "passing", "failing", "dropped")
 D_KINDS = ("user", "implementation", "warning")
 D_STATUS = ("open", "decided", "superseded", "withdrawn")
-ISS_STATUS = ("open", "planned", "fixed", "wontfix")
+ISS_STATUS = ("open", "planned", "unconfirmed", "fixed", "wontfix")  # unconfirmed: its fix was accepted, the user has not seen it gone
 PRIORITY = ("must", "should", "could")
 CHECKS = ("test", "manual", "review")
 DEPTHS = ("basic", "intermediate", "expert")
@@ -265,6 +265,34 @@ def init_ledger_repo(message):
 
 def project_id():
     return config().get("project_id") or "default"
+
+
+def try_env_path():
+    """Values the user gives Try it (API keys): outside the product and the ledger repositories, readable only by the user."""
+    return os.path.join(forge_home(), "env", project_id() + ".json")
+
+
+def try_env():
+    try:
+        return json.load(open(try_env_path(), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def set_try_env(name, value):
+    if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", name or ""):
+        raise ForgeError("the name must be an environment variable name, e.g. NEWS_API_KEY")
+    env = try_env()
+    if value:
+        env[name] = str(value)
+    else:
+        env.pop(name, None)
+    path = try_env_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(env, fh)
+    return sorted(env)
 
 
 def worktrees_root():
@@ -826,6 +854,35 @@ def close_issue(xid, reason, by="user"):
     return x
 
 
+def confirm_issue(xid, by="user"):
+    """The user saw it gone in the accepted build."""
+    x = get(xid)
+    if x.get("status") not in ("unconfirmed", "planned"):
+        raise ForgeError(f"{xid} is {x.get('status')}, not waiting for your confirmation")
+    x.update({"status": "fixed", "confirmed": {"by": by, "date": today()}})
+    save(x)
+    ledger_commit(f"{xid} confirmed fixed by the user")
+    return x
+
+
+def reopen_issue(xid, text, by="user"):
+    """It still happens after the iteration that was meant to fix it: it waits for a new fix, and that attempt is kept
+    so the next draft knows what was already tried."""
+    x = get(xid)
+    if x.get("status") not in ("fixed", "unconfirmed", "wontfix"):
+        raise ForgeError(f"{xid} is {x.get('status')}: it is still waiting for a fix")
+    if not (text or "").strip():
+        raise ForgeError("say what still happens")
+    x.setdefault("attempts", []).append({"iteration": x.get("fixed_by"), "status": x.get("status"),
+                                         "still": text.strip(), "date": today(), "by": by})
+    x.update({"status": "open", "fixed_by": None})
+    x.pop("closed", None)
+    x.pop("confirmed", None)
+    save(x)
+    ledger_commit(f"{xid} reopened: {text.strip()[:80]}")
+    return x
+
+
 def pending_builds(version=None):
     """Iterations built and waiting for the user's validation, oldest first: their code lives only in the
     run's integration branch until accepted. Each new build of the version is stacked on the last one."""
@@ -987,6 +1044,9 @@ def pending_actions():
     for xid, x in entities("issues").items():
         if x.get("status") == "open":
             out.append({"kind": "issue", "ref": xid, "text": x.get("text"), "action": "plan"})
+        elif x.get("status") == "unconfirmed":
+            out.append({"kind": "confirm_issue", "ref": xid, "text": x.get("text"), "fixed_by": x.get("fixed_by"),
+                        "action": "confirm"})
     return out
 
 

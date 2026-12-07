@@ -131,6 +131,11 @@ def draft_context(it, kit):
     for x in it.get("fixes") or []:
         iss = L.get(x, {})
         issues.append(f"- {x}: {iss.get('text')} (found in {iss.get('iteration')})")
+        for at in iss.get("attempts") or []:  # earlier fixes that did not work: don't repeat them
+            prev = L.get(at.get("iteration") or "", {}) if at.get("iteration") else {}
+            issues.append(f"  - Already tried in {at.get('iteration')} ({prev.get('title', '')}); the user says it still "
+                          f"happens: {at.get('still')}" + (f". What that build did: {(prev.get('explanation') or '')[:1200]}"
+                                                          if prev.get("explanation") else ""))
     return {
         "project": project_brief(kit),
         "description": (it.get("description") or it.get("title") or "").strip(),
@@ -431,7 +436,10 @@ def decide_test_change(iid, tcid, approve, reason=None):
     return x
 
 
-def validate(iid, ok=False, issue=None, note=None, merge=True, manual=None):
+def validate(iid, ok=False, issue=None, note=None, merge=True, manual=None, gone=None):
+    """Accept the build or report a problem. `manual`: the manual criteria the user checked by hand. `gone`: the issues
+    this iteration fixes that the user saw gone in the running build; the others wait as unconfirmed, because passing
+    tests say nothing about a problem the user found by hand."""
     it = L.get(iid)
     if it.get("step") != "validate":
         raise ForgeError(f"{iid} is at step {it.get('step')}, not waiting for validation")
@@ -457,6 +465,9 @@ def validate(iid, ok=False, issue=None, note=None, merge=True, manual=None):
     it["verdict"] = {"ok": True, "by": "user", "date": L.today(), "note": note}
     if manual is not None:  # the manual criteria the user ticked as checked by hand
         it["verdict"]["manual_checked"] = list(manual)
+        it["verdict"]["manual_unchecked"] = [c["id"] for r in it.get("requirements") or []
+                                             for c in L.get(r, {}).get("acceptance") or []
+                                             if c.get("check") == "manual" and c["id"] not in manual]
     it["step"] = "review"
     if commit:
         it.setdefault("commits", []).append(commit)
@@ -464,7 +475,10 @@ def validate(iid, ok=False, issue=None, note=None, merge=True, manual=None):
     for x in it.get("fixes") or []:
         iss = L.get(x, {})
         if iss:
-            iss["status"] = "fixed"
+            seen = gone is not None and x in gone
+            iss["status"] = "fixed" if seen else "unconfirmed"
+            if seen:
+                iss["confirmed"] = {"by": "user", "date": L.today()}
             L.save(iss)
     L.ledger_commit(f"{iid} accepted by the user" + (f"; product at {commit[:10]}" if commit else ""))
     return {"commit": commit}
@@ -521,13 +535,15 @@ def review(iid):
         "project": project_brief(kit), "design": fmt_design(it),
         "requirements": "\n".join(fmt_req(L.get(r)) for r in it.get("requirements") or []),
         "reports": "\n\n".join(reports) or "(the builders left no explanation)", "diffstat": stat or "(no diff)",
-        "blocks": json.dumps(idx.get("blocks") or [], ensure_ascii=False)[:4000],
+        "blocks": json.dumps([{k: b.get(k) for k in ("id", "name", "group", "summary")} for b in idx.get("blocks") or []],
+                             ensure_ascii=False)[:6000],
         "depth": L.depth_for(kit.get("area")), "explain_with": "; ".join(kit.get("explain_with") or [])})
     schema = {"type": "object", "required": ["explanation", "blocks"], "properties": {
         "explanation": {"type": "string"}, "deviations": {"type": "array", "items": {"type": "string"}},
         "blocks": {"type": "array", "items": {"type": "object", "required": ["id", "name", "summary", "doc"], "properties": {
-            "id": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"},
-            "files": {"type": "array", "items": {"type": "string"}}, "doc": {"type": "string"}}}},
+            "id": {"type": "string"}, "name": {"type": "string"}, "group": {"type": "string"}, "summary": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}}, "decisions": {"type": "array", "items": {"type": "string"}},
+            "doc": {"type": "string"}}}},
         "edges": {"type": "array", "items": {"type": "object", "properties": {
             "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}}}}}
     d = (L.config().get("defaults") or {}).get("review") or {"model": "haiku", "effort": "low"}
@@ -545,8 +561,11 @@ def apply_review(iid, data, usage):
         cur.update({"name": b["name"][:60], "summary": b["summary"][:300], "files": b.get("files") or cur.get("files") or [],
                     "doc": f"{bid}.md"})
         cur["iterations"] = sorted(set(cur.get("iterations") or []) | {iid})
-        cur["decisions"] = sorted(set(cur.get("decisions") or []) | {d for d in it.get("decisions") or []
-                                                                    if L.get(d, {}).get("status") == "decided"})
+        if b.get("group"):
+            cur["group"] = str(b["group"])[:30]
+        mine = [d for d in it.get("decisions") or [] if L.get(d, {}).get("status") == "decided"]
+        named = [d for d in b.get("decisions") or [] if d in mine]  # the review says which ones shaped this block
+        cur["decisions"] = sorted(set(cur.get("decisions") or []) | set(named if b.get("decisions") is not None else mine))
         blocks[bid] = cur
         with open(L.p("docs", f"{bid}.md"), "w", encoding="utf-8") as fh:
             fh.write(b["doc"].strip() + "\n")
@@ -632,7 +651,7 @@ def cmd_it(a):
         answer(a.id, a.question, a.text)
         print(f"{a.question} answered; resume with `forge.py run exec --resume {a.id}`")
     elif a.sub == "validate":
-        res = validate(a.id, ok=a.ok, issue=a.issue, note=a.note, merge=not a.no_merge)
+        res = validate(a.id, ok=a.ok, issue=a.issue, note=a.note, merge=not a.no_merge, gone=a.gone)
         if res.get("issue"):
             print(f"{res['issue']} recorded; plan a fix with `forge.py it new \"…\" --fix {res['issue']}`")
         else:
@@ -698,6 +717,7 @@ def register(sub):
     s.add_argument("--issue")
     s.add_argument("--note")
     s.add_argument("--no-merge", action="store_true", help="accept without merging into the product branch")
+    s.add_argument("--gone", action="append", help="ISS-NNN you saw gone in the running build (else it stays unconfirmed)")
     s.set_defaults(fn=cmd_it)
     s = i.add_parser("review", help="Claude explains the build and updates How it works")
     s.add_argument("id")
