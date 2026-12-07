@@ -16,7 +16,7 @@ function renderChat(soft) {
   if (!cur && UI.chatConsult) UI.chatConsult = null;
   const ref = cur ? cur.ref : UI.chatRef;
   const busy = jobOf(`chat:${cur ? cur.id : 'new'}`);
-  const box = h('textarea', { class: 'input', rows: 3, placeholder: cur ? 'Follow-up question' : 'Ask about how or why something was built', value: UI.chatDraft });
+  const box = h('textarea', { class: 'input', rows: 3, placeholder: cur ? 'Follow-up, or say what to change' : 'Ask how or why something works, or plan what comes next', value: UI.chatDraft });
   box.addEventListener('input', () => { UI.chatDraft = box.value; });
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
   const send = async () => {
@@ -36,7 +36,7 @@ function renderChat(soft) {
   setKids(pane,
     h('div', { class: 'chat-head' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Questions for Claude'),
       h('button', { class: 'btn sm ghost', title: 'Hide', onclick: () => { UI.chatOpen = false; store.set('chatOpen', '0'); render(); } }, '×')),
-    h('div', { class: 'muted small' }, 'Answered on demand from the project record; only a summary is kept when you close it.'),
+    h('div', { class: 'muted small' }, 'Answered on demand from the project record. Changes it proposes wait for your Apply; what it teaches goes to Knowledge; only a summary of the conversation is kept.'),
     open.length > 1 || (open.length && !cur) ? h('select', { class: 'input mt', onchange: (e) => { UI.chatConsult = e.target.value || null; UI.chatRef = null; renderChat(); } },
       h('option', { value: '' }, 'New question'), open.map((c) => h('option', { value: c.id, selected: cur && c.id === cur.id }, `${c.ref || 'project'} · ${c.turns[0]?.q.slice(0, 40)}`))) : null),
     h('div', { class: 'ctx' }, 'About: ', ref ? h('b', null, ref) : 'the project', !cur && ref ? h('button', { class: 'btn sm ghost', onclick: () => { UI.chatRef = null; renderChat(); } }, 'clear') : null),
@@ -52,10 +52,52 @@ function renderChat(soft) {
 
 function chatMessages() {
   const cur = (D().consultations || []).find((c) => c.id === UI.chatConsult);
-  if (!cur) return h('div', { class: 'chat-msgs empty-msgs' }, h('div', { class: 'muted small' }, 'Use the Ask buttons next to requirements, decisions, agents and blocks to ask about them.'));
-  return h('div', { class: 'chat-msgs' }, cur.turns.map((t) => [h('div', { class: 'msg user' }, t.q), h('div', { class: 'msg claude' }, md(t.a))]),
+  if (!cur) return h('div', { class: 'chat-msgs empty-msgs' }, h('div', { class: 'muted small' },
+    'Use the Ask buttons next to requirements, decisions, agents and blocks, or write here: a question, or what you want in the next version.'));
+  return h('div', { class: 'chat-msgs' }, cur.turns.map((t, ti) => [h('div', { class: 'msg user' }, t.q), h('div', { class: 'msg claude' }, md(t.a)),
+      t.knowledge?.length ? h('div', { class: 'kn-added' }, h('span', { class: 'muted small' }, 'Added to Knowledge: '),
+        t.knowledge.map((k) => h('a', { href: '#', class: 'small', onclick: (e) => { e.preventDefault(); UI.knSel = k; location.hash = 'knowledge'; } },
+          `${k} ${D().knowledge?.[k]?.title || ''}`))) : null,
+      t.actions?.length ? actionCards(cur, t, ti) : null]),
     h('div', { class: 'summary-box' }, h('div', { class: 'muted small' }, 'Summary that will be kept'), cur.summary || '–',
       h('div', { class: 'muted small' }, `${tok(totalTok(cur.usage))} tokens so far`)));
+}
+
+const ACTION_LABEL = { new_version: 'New version', new_iteration: 'New iteration', edit_requirement: 'Edit requirement',
+  reopen_decision: 'Reopen decision', set_budget: 'Budget', resume_run: 'Continue the build', drop_iteration: 'Drop iteration' };
+
+function actionText(a) {
+  const p = a.params || {};
+  switch (a.type) {
+    case 'new_version': return [h('b', null, `${p.label} · ${p.name || ''}`), p.goal ? h('div', { class: 'small muted' }, p.goal) : null];
+    case 'new_iteration': return [h('b', null, p.title), p.fixes?.length ? h('span', { class: 'small muted' }, ` fixes ${p.fixes.join(', ')}`) : null,
+      h('div', { class: 'small' }, p.description)];
+    case 'edit_requirement': return [h('b', null, p.id), p.title ? ` · ${p.title}` : '', p.description ? h('div', { class: 'small' }, p.description) : null,
+      (p.acceptance || []).length ? h('ul', { class: 'small' }, p.acceptance.map((c) => h('li', null, `${c.text} (${c.check || 'test'})`))) : null];
+    case 'reopen_decision': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];
+    case 'set_budget': return h('b', null, Object.entries(p).map(([k, v]) => `${k.replace('_', ' ')} ${tok(+v)}`).join(' · '));
+    case 'resume_run': return h('b', null, p.run);
+    case 'drop_iteration': return [h('b', null, p.id), h('div', { class: 'small' }, p.reason || '')];
+    default: return JSON.stringify(p);
+  }
+}
+
+function actionCards(cur, t, ti) {
+  const busy = UI.applying === `${cur.id}:${ti}`;
+  const open = t.actions.map((a, i) => [a, i]).filter(([a]) => a.status === 'proposed');
+  const apply = async (i) => api('/api/chat/apply', { consult: cur.id, turn: ti, index: i }, (r) => `Applied: ${r.result || ACTION_LABEL[r.type]}`);
+  return h('div', { class: 'acts' },
+    h('div', { class: 'row' }, h('span', { class: 'small muted grow' }, open.length ? 'Proposed changes (nothing happens until you apply them)' : 'Proposed changes'),
+      open.length > 1 ? h('button', { class: 'btn sm primary', disabled: busy, onclick: async () => {
+        UI.applying = `${cur.id}:${ti}`; for (const [, i] of open) { if (!(await apply(i))) break; } UI.applying = null; } }, `Apply all ${open.length}`) : null),
+    t.actions.map((a, i) => h('div', { class: `act st-${a.status}` },
+      h('div', { class: 'row' }, h('span', { class: 'chip ' + (a.status === 'applied' ? 'pass' : a.status === 'discarded' ? 'idle' : 'active') }, ACTION_LABEL[a.type] || a.type),
+        h('div', { class: 'grow' }),
+        a.status === 'proposed' ? [h('button', { class: 'btn sm ghost', onclick: () => api('/api/chat/discard', { consult: cur.id, turn: ti, index: i }) }, 'Discard'),
+          h('button', { class: 'btn sm primary', onclick: () => apply(i) }, 'Apply')]
+          : h('span', { class: 'small muted' }, a.status === 'applied' ? `applied${a.result ? ' · ' + a.result : ''}` : 'discarded')),
+      h('div', { class: 'act-body' }, actionText(a)),
+      a.why ? h('div', { class: 'small muted' }, a.why) : null)));
 }
 
 function closeConsult(cur) {

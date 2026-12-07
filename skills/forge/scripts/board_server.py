@@ -111,7 +111,7 @@ def build_state():
         "demo": DEMO, "config": L.config(), "profile": L.profile(), "depth": L.depth_for(),
         "status": L.status_info(), "versions": L.entities("versions"), "iterations": L.entities("iterations"),
         "requirements": L.requirements(), "decisions": L.entities("decisions"), "issues": L.entities("issues"),
-        "notes": L.entities("notes"), "docs": docs, "pipelines": pipelines_state(), "runs": runs_state(),
+        "notes": L.entities("notes"), "knowledge": L.entities("knowledge"), "docs": docs, "pipelines": pipelines_state(), "runs": runs_state(),
         "kit": kit_state(), "consultations": chat.open_consultations(), "jobs": dict(JOBS), "tags": tags,
         "cli": {"logged_in": cli_status()}, "ledger_check": rep.as_dict(),
         "discussions": {os.path.basename(f)[:-6]: L.read_jsonl(f) for f in glob.glob(L.p("discussions", "*.jsonl"))},
@@ -182,7 +182,8 @@ def at_tag(tag):
         return out
     idx = L.git("show", f"{tag}:docs/index.yaml", cwd=L.F)
     return {"tag": tag, "docs": yaml.safe_load(idx or "") or {"blocks": [], "edges": []},
-            "decisions": load_all("decisions"), "notes": load_all("notes"), "iterations": load_all("iterations")}
+            "decisions": load_all("decisions"), "notes": load_all("notes"), "iterations": load_all("iterations"),
+            "knowledge": load_all("knowledge")}
 
 
 # ---------------------------------------------------------------- background jobs
@@ -283,7 +284,7 @@ def run_start(b):
 def run_resume(b):
     need(b, "run")
     st = L.run_state(b["run"])
-    if st not in ("waiting", "stopped"):
+    if st not in ("waiting", "stopped", "fail"):
         raise ApiError(f"{b['run']} is {st}")
     return {"pid": runner.spawn(["run", "exec", "--resume", b["run"]])}
 
@@ -382,6 +383,48 @@ def chat_close(b):
     return {"note": n and n["id"]}
 
 
+def chat_action(kind, params):
+    """What a proposed chat action does: exactly what the matching board button does."""
+    p = dict(params or {})
+    if kind == "new_version":
+        return version_new({"label": str(p.get("label") or ""), "name": p.get("name"), "goal": p.get("goal")})
+    if kind == "new_iteration":
+        return it_new({"description": p.get("description") or p.get("title") or "", "title": p.get("title"),
+                       "fix": p.get("fixes") or None, "draft": bool(p.get("draft", False))})
+    if kind == "edit_requirement":
+        return req_edit({k: v for k, v in p.items() if k in ("id", "title", "description", "acceptance")})
+    if kind == "reopen_decision":
+        return reopen({"id": p.get("id"), "reason": p.get("reason") or "reopened from the chat"})
+    if kind == "set_budget":
+        return budget({k: v for k, v in p.items() if k in ("per_iteration", "per_version")})
+    if kind == "resume_run":
+        return run_resume({"run": p.get("run")})
+    if kind == "drop_iteration":
+        return it_drop({"id": p.get("id"), "reason": p.get("reason") or "dropped from the chat"})
+    raise ApiError(f"unknown action {kind}")
+
+
+def chat_apply(b):
+    need(b, "consult", "turn", "index")
+    return chat.apply_action(b["consult"], b["turn"], b["index"], chat_action)
+
+
+def chat_discard(b):
+    need(b, "consult", "turn", "index")
+    return chat.discard_action(b["consult"], b["turn"], b["index"])
+
+
+def knowledge_edit(b):
+    need(b, "id")
+    return chat.edit_knowledge(b["id"], b.get("title"), b.get("body"), b.get("topic"))
+
+
+def knowledge_delete(b):
+    need(b, "id")
+    chat.delete_knowledge(b["id"])
+    return {}
+
+
 def note_edit(b):
     need(b, "id")
     chat.edit_note(b["id"], b.get("summary"), b.get("effect"))
@@ -462,6 +505,8 @@ POSTS = {
     "/api/it/new": it_new, "/api/it/draft": it_draft, "/api/it/approve": it_approve, "/api/it/answer": it_answer,
     "/api/it/validate": it_validate, "/api/it/review": it_review, "/api/it/drop": it_drop,
     "/api/run/start": run_start, "/api/run/resume": run_resume,
+    "/api/chat/apply": chat_apply, "/api/chat/discard": chat_discard,
+    "/api/knowledge/edit": knowledge_edit, "/api/knowledge/delete": knowledge_delete,
     "/api/decide": decide, "/api/reopen": reopen,
     "/api/pipeline/block": pipeline_block, "/api/req/edit": req_edit,
     "/api/chat/ask": chat_ask, "/api/chat/close": chat_close, "/api/note/edit": note_edit,

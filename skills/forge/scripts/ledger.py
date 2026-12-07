@@ -46,6 +46,7 @@ KINDS = {  # kind -> (prefix, width, folder)
     "iter": ("IT-", 3, "iterations"),
     "issue": ("ISS-", 3, "issues"),
     "note": ("NC-", 3, "notes"),
+    "know": ("KN-", 3, "knowledge"),
     "run": ("RUN-", 4, "runs"),
 }
 PREFIX_KIND = {v[0]: k for k, v in KINDS.items()}

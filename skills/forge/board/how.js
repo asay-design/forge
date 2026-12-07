@@ -17,21 +17,14 @@ function viewHow() {
       h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => { UI.docTag = e.target.value; UI.docBlock = null; render(); } },
         h('option', { value: '', selected: !tag }, 'Now'), d.tags.map((t) => h('option', { value: t, selected: tag === t }, `As of ${t}`))),
       h('div', { class: 'grow' }), askBtn(null, 'Ask about the project')),
-    blocks.length ? h('div', { class: 'dag-wrap' }, blockMap(docs, sel)) : h('div', { class: 'empty' },
+    blocks.length ? h('div', { class: 'card flat' }, blockMap(docs, sel)) : h('div', { class: 'empty' },
       'Nothing documented yet. Each iteration ends with a technical review that explains what was built and adds it here.'),
     sel ? blockDoc(sel, tag, snap) : null);
 }
 
 function blockMap(docs, sel) {
   const g = { nodes: docs.blocks.map((b) => ({ id: b.id, label: b.name })), edges: docs.edges || [] };
-  const el = flowDiagram(g);
-  el.querySelectorAll('rect.fn').forEach((r, i) => {
-    const b = docs.blocks[i];
-    r.classList.add('click');
-    if (sel && b.id === sel.id) r.classList.add('on');
-    r.addEventListener('click', () => { UI.docBlock = b.id; render(); });
-  });
-  return el;
+  return flowDiagram(g, { selected: sel?.id, onNode: (id) => { UI.docBlock = id; render(); } });
 }
 
 function blockDoc(b, tag, snap) {

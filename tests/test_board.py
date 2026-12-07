@@ -118,3 +118,21 @@ def test_version_close_and_snapshot(board, env):
     assert code == 200 and "DEC-001" in snap["decisions"]
     assert board.req("GET", "/api/at/v9.9")[0] == 404
     assert board.req("GET", "/api/run/RUN-0001/prompts/..%2Fsecret")[0] == 404
+
+
+def test_chat_actions_and_knowledge_from_the_board(board, env):
+    env.scenario({"rules": [{"match": "The user asks", "structured": {
+        "answer": "Done as a plan.", "summary": "s", "knowledge": [{"title": "What a slug is", "topic": "text", "body": "b"}],
+        "actions": [{"type": "set_budget", "params": {"per_iteration": 250000}, "why": "w"}]}, "result": "x"}]})
+    assert board.req("POST", "/api/chat/ask", {"text": "Raise the budget"})[0] == 200
+    st = board.wait_jobs()
+    c = st["consultations"][0]
+    assert c["turns"][0]["actions"][0]["status"] == "proposed" and "KN-001" in st["knowledge"]
+    assert st["config"]["budget"]["per_iteration"] != 250000
+    code, r = board.req("POST", "/api/chat/apply", {"consult": c["id"], "turn": 0, "index": 0})
+    assert code == 200 and r["status"] == "applied"
+    st = board.req("GET", "/api/state")[1]
+    assert st["config"]["budget"]["per_iteration"] == 250000
+    assert board.req("POST", "/api/knowledge/edit", {"id": "KN-001", "body": "edited"})[0] == 200
+    assert board.req("POST", "/api/knowledge/delete", {"id": "KN-001"})[0] == 200
+    assert "KN-001" not in board.req("GET", "/api/state")[1]["knowledge"]

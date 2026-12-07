@@ -31,7 +31,7 @@ Read `references/iteration.md` before helping with any step. Kits are in `refere
 - **Claude drafts, the user reviews.** Never ask the user to write requirements, criteria or pipelines from scratch. Draft them (`it draft`), then adjust what they say.
 - **Don't orchestrate builds by hand.** The runner does it: never launch build agents yourself, never write events or token counts. If something is stuck, read `run show` and tell the user what the runner is waiting for.
 - **Explain at the user's depth.** `forge.py status --json` gives `depth` (basic / intermediate / expert), from the profile's level for the kit's area. Teach how and why it works; it is not a coding tutorial unless they ask.
-- **The ledger is the memory.** Anything decided or learned goes into `.forge/` through `forge.py` (it commits the ledger itself). Questions answered in this chat that matter later: suggest asking them in the board's chat, or record a note with `forge.py chat`.
+- **The ledger is the memory.** Anything decided or learned goes into `.forge/` through `forge.py` (it commits the ledger itself). Questions answered in this chat that matter later: suggest asking them in the board's chat, where answers fill the Knowledge view and proposed changes become Apply cards.
 - **Keep the product clean.** Commit messages and code comments are for the product: no Forge IDs. The ledger links commits to requirements and decisions itself.
 - **Keep it scannable.** Tables and short bullets. End each Forge turn with the status card and, if something waits on the user, one question.
 
@@ -49,6 +49,7 @@ Read `references/iteration.md` before helping with any step. Kits are in `refere
 | `decide DEC CHOICE --why "…" [--expires L]` · `reopen DEC` | The user's choices (only when the user said so, in their words) |
 | `run exec IT [--detach]` · `run exec --resume IT/RUN` · `run show` | The deterministic runner |
 | `chat ask "…" --ref X` · `chat close C` · `chat context X` · `chat status` | Consultations (one headless call per question; only a summary is kept) |
+| `chat apply C TURN N` · `chat knowledge [--version V-NN]` | Apply a change the chat proposed · list what the chat has taught |
 | `version list/new/close/current` | Versions; closing tags the ledger `v<label>` |
 | `board [--port N]` | The board |
 

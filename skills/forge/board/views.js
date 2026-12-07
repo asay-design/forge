@@ -249,7 +249,7 @@ function designCard(it) {
   return h('div', { class: 'card' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'How it will work'), askBtn(it.id, 'Ask about the design')),
     h('p', null, ds.summary),
-    ds.diagram?.nodes?.length ? flowDiagram(ds.diagram) : null,
+    ds.diagram?.nodes?.length ? flowDiagram(ds.diagram, { perRow: 2 }) : null,
     ds.approach && deep('intermediate') ? md(ds.approach) : null,
     ds.files?.length && deep('intermediate') ? h('div', null, h('div', { class: 'subhead' }, 'Files'),
       h('div', { class: 'files' }, ds.files.map((f) => h('div', { class: f.change === 'new' ? 'new' : f.change === 'delete' ? 'del' : 'mod' },
@@ -258,29 +258,87 @@ function designCard(it) {
 }
 
 // a left-to-right flow of the design's parts (layered by the edges)
-function flowDiagram(g) {
-  const nodes = g.nodes || []; const edges = g.edges || [];
+/* A left-to-right diagram of parts and what flows between them (design "How it will work" and "How it works").
+   Cycles and self-references are common in these graphs, so levels come from the graph with its back edges removed;
+   edge labels go in a numbered list under the drawing instead of on top of it. */
+function flowDiagram(g, opts = {}) {
+  const nodes = (g.nodes || []).filter((n) => n && n.id);
+  const ids = new Set(nodes.map((n) => n.id));
+  const all = (g.edges || []).filter((e) => ids.has(e.from) && ids.has(e.to));
+  const self = all.filter((e) => e.from === e.to);
+  const edges = all.filter((e) => e.from !== e.to);
+  // back edges: found by a depth-first walk in the given order
+  const out = {}; edges.forEach((e, i) => (out[e.from] = out[e.from] || []).push(i));
+  const back = new Set(); const mark = {};
+  const walk = (id) => { mark[id] = 1; (out[id] || []).forEach((i) => { const t = edges[i].to;
+    if (mark[t] === 1) back.add(i); else if (!mark[t]) walk(t); }); mark[id] = 2; };
+  nodes.forEach((n) => { if (!mark[n.id]) walk(n.id); });
+  // longest path on the forward edges
   const level = {}; nodes.forEach((n) => { level[n.id] = 0; });
-  for (let i = 0; i < nodes.length; i++) edges.forEach((e) => { if (level[e.from] != null && level[e.to] != null && level[e.to] <= level[e.from]) level[e.to] = level[e.from] + 1; });
-  const cols = {}; nodes.forEach((n) => { (cols[level[n.id]] = cols[level[n.id]] || []).push(n); });
-  const W = 170, H = 46, GX = 70, GY = 22;
+  for (let k = 0; k < nodes.length; k++) edges.forEach((e, i) => { if (!back.has(i) && level[e.to] < level[e.from] + 1) level[e.to] = level[e.from] + 1; });
+  const keys = [...new Set(Object.values(level))].sort((a, b) => a - b);
+  const cols = keys.map((k) => nodes.filter((n) => level[n.id] === k));
+  // order each column by where its parents sit, to reduce crossings
+  const row = {}; cols[0]?.forEach((n, r) => { row[n.id] = r; });
+  for (let c = 1; c < cols.length; c++) {
+    const bary = (n) => { const ps = edges.filter((e, i) => !back.has(i) && e.to === n.id && row[e.from] != null).map((e) => row[e.from]);
+      return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : 1e3; };
+    cols[c].sort((a, b) => bary(a) - bary(b)); cols[c].forEach((n, r) => { row[n.id] = r; });
+  }
+  // top to bottom: one row per level, so it fits the narrow middle column; long and backward links go round the side
+  const W = 184, H = 54, GX = 34, GY = 62, PAD = 14, SIDE = 56;
+  const per = opts.perRow || 3;  // a wide level wraps onto several rows
+  const rows = []; cols.forEach((ns) => { for (let k = 0; k < ns.length; k += per) rows.push(ns.slice(k, k + per)); });
+  cols.length = 0; rows.forEach((r) => cols.push(r));
+  cols.forEach((ns, r) => ns.forEach((n) => { level[n.id] = r; }));
+  const widest = Math.max(1, ...cols.map((c) => c.length));
+  const inner = widest * W + (widest - 1) * GX;
   const pos = {};
-  Object.entries(cols).forEach(([c, ns]) => ns.forEach((n, r) => { pos[n.id] = { x: 10 + c * (W + GX), y: 10 + r * (H + GY) }; }));
-  const width = 20 + Object.keys(cols).length * (W + GX); const height = 20 + Math.max(...Object.values(cols).map((x) => x.length)) * (H + GY);
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`); svg.setAttribute('class', 'flow'); svg.setAttribute('role', 'img');
-  svg.style.maxWidth = width + 'px';
-  let html = '<defs><marker id="fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="ah"/></marker></defs>';
-  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  edges.forEach((e) => { const a = pos[e.from], b = pos[e.to]; if (!a || !b) return;
-    const x1 = a.x + W, y1 = a.y + H / 2, x2 = b.x - 4, y2 = b.y + H / 2;
-    html += `<path d="M${x1} ${y1} C${x1 + 35} ${y1} ${x2 - 35} ${y2} ${x2} ${y2}" class="fe" marker-end="url(#fa)"/>`;
-    if (e.label) html += `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}" class="fl" text-anchor="middle">${esc(e.label).slice(0, 26)}</text>`; });
-  nodes.forEach((n) => { const p = pos[n.id];
-    html += `<rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" class="fn"/><text x="${p.x + W / 2}" y="${p.y + H / 2 + 4}" text-anchor="middle" class="ft">${esc(n.label || n.id).slice(0, 24)}</text>`; });
-  svg.innerHTML = html;
-  return h('div', { class: 'flow-wrap' }, svg);
+  cols.forEach((ns, r) => { const off = (inner - (ns.length * W + (ns.length - 1) * GX)) / 2;
+    ns.forEach((n, c) => { pos[n.id] = { x: PAD + SIDE + off + c * (W + GX), y: PAD + r * (H + GY) }; }); });
+  const width = PAD * 2 + SIDE * 2 + inner;
+  const height = PAD * 2 + cols.length * H + (cols.length - 1) * GY;
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const lines = (t) => { const words = String(t || '').split(/\s+/); const ls = ['']; for (const w of words) {
+      if ((ls[ls.length - 1] + ' ' + w).trim().length > 22 && ls[ls.length - 1]) ls.push(w); else ls[ls.length - 1] = (ls[ls.length - 1] + ' ' + w).trim(); }
+    return ls.length > 2 ? [ls[0], ls.slice(1).join(' ').slice(0, 20) + '…'] : ls; };
+  let svgs = '<defs><marker id="fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker></defs>';
+  const legend = [];
+  const mid = (p) => [(p[0] + 3 * p[2] + 3 * p[4] + p[6]) / 8, (p[1] + 3 * p[3] + 3 * p[5] + p[7]) / 8];
+  let sideR = 0, sideL = 0;
+  edges.forEach((e, i) => {
+    const a = pos[e.from], b = pos[e.to]; const span = level[e.to] - level[e.from]; let p, cls = 'fe';
+    const rowOf = (id) => cols[level[id]]; const first = (id) => rowOf(id)[0].id === id; const last = (id) => rowOf(id).at(-1).id === id;
+    if (back.has(i) || span !== 1) {
+      // backward or skipping rows: round the side where the target sits at the edge of its row, so no box is crossed
+      const left = first(e.to) && !last(e.to) ? true : last(e.to) && !first(e.to) ? false : a.x + W / 2 <= width / 2;
+      if (back.has(i)) cls += ' back';
+      if (left) { sideL += 1; const x = PAD + SIDE - 14 - (sideL % 3) * 12;
+        p = [a.x, a.y + H / 2, x - 20, a.y + H / 2, x - 20, b.y + H / 2, b.x - 3, b.y + H / 2];
+      } else { sideR += 1; const x = width - PAD - SIDE + 14 + (sideR % 3) * 12;
+        p = [a.x + W, a.y + H / 2, x + 20, a.y + H / 2, x + 20, b.y + H / 2, b.x + W + 3, b.y + H / 2]; }
+    } else {
+      const x1 = a.x + W / 2, y1 = a.y + H, x2 = b.x + W / 2, y2 = b.y - 3;
+      p = [x1, y1, x1, y1 + GY / 2, x2, y2 - GY / 2, x2, y2];
+    }
+    const d = `M${p[0]} ${p[1]} C${p[2]} ${p[3]} ${p[4]} ${p[5]} ${p[6]} ${p[7]}`;
+    const num = e.label ? legend.push(e) : 0;
+    svgs += `<path d="${d}" class="${cls}" marker-end="url(#fa)"><title>${esc(e.label || '')}</title></path>`;
+    if (num) { const [mx, my] = mid(p); svgs += `<g class="fb"><circle cx="${mx}" cy="${my}" r="9"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${num}</text><title>${esc(e.label)}</title></g>`; }
+  });
+  nodes.forEach((n) => { const p = pos[n.id]; const ls = lines(n.label || n.id);
+    const on = opts.selected === n.id ? ' on' : ''; const cl = opts.onNode ? ' click' : '';
+    svgs += `<g class="fnode${cl}" data-id="${esc(n.id)}"><title>${esc(n.label || n.id)}</title><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="10" class="fn${on}${cl}"/>`
+      + ls.map((t, k) => `<text x="${p.x + W / 2}" y="${p.y + H / 2 + 5 + (k - (ls.length - 1) / 2) * 16}" text-anchor="middle" class="ft">${esc(t)}</text>`).join('') + '</g>'; });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`); svg.setAttribute('width', width); svg.setAttribute('height', height);
+  svg.setAttribute('class', 'flow'); svg.setAttribute('role', 'img'); svg.style.maxWidth = '100%'; svg.style.height = 'auto';
+  svg.innerHTML = svgs;
+  if (opts.onNode) svg.querySelectorAll('g.fnode').forEach((el) => el.addEventListener('click', () => opts.onNode(el.dataset.id)));
+  const name = (id) => nodes.find((n) => n.id === id)?.label || id;
+  const notes = [...legend.map((e, k) => h('li', null, h('span', { class: 'fnum' }, k + 1), h('span', null, h('b', null, `${name(e.from)} → ${name(e.to)}`), ': ', e.label))),
+    ...self.filter((e) => e.label).map((e) => h('li', null, h('span', { class: 'fnum' }, '↻'), h('span', null, h('b', null, name(e.from)), ': ', e.label)))];
+  return h('div', { class: 'flow-box' }, h('div', { class: 'flow-wrap' }, svg), notes.length ? h('ol', { class: 'flow-legend' }, notes) : null);
 }
 
 function pipelineSummary(it, pipe) {
@@ -310,23 +368,32 @@ function viewDecisions() {
   const d = D(); const f = UI.decFilter;
   let decs = Object.values(d.decisions);
   if (UI.version) decs = decs.filter((x) => !x.version || x.version === UI.version || f.iteration === 'any');
-  if (f.kind !== 'all') decs = decs.filter((x) => x.kind === f.kind);
-  if (f.status !== 'all') decs = decs.filter((x) => x.status === f.status);
   if (f.iteration !== 'all' && f.iteration !== 'any') decs = decs.filter((x) => x.iteration === f.iteration);
+  if (f.kind !== 'all') decs = decs.filter((x) => x.kind === f.kind);
+  const count = (st) => decs.filter((x) => st === 'all' || x.status === st).length;
+  const pending = count('open');
+  const status = f.status === 'auto' ? (pending ? 'open' : 'all') : f.status;  // opens on what waits for you
+  const shown = decs.filter((x) => status === 'all' || x.status === status);
   const sel = UI.decSel && d.decisions[UI.decSel];
-  const seg = (key, opts) => h('div', { class: 'seg' }, opts.map(([v, l]) => h('button', { class: f[key] === v ? 'on' : '', onclick: () => { f[key] = v; render(); } }, l)));
+  const seg = (key, cur, opts) => h('div', { class: 'seg' }, opts.map(([v, l]) => h('button', { class: cur === v ? 'on' : '', onclick: () => { f[key] = v; render(); } }, l)));
+  const table = shown.length ? decisionTable(shown) : h('div', { class: 'empty' }, status === 'open' ? 'Nothing waits for your decision.' : 'No decisions match.');
   return h('div', { class: 'col gap' },
     h('div', { class: 'toolbar' }, h('h1', null, 'Decisions'), h('span', { class: 'muted' }, `version ${versionOf(UI.version).label || ''}`), h('div', { class: 'grow' }),
-      seg('kind', [['all', 'All'], ['user', 'Yours'], ['implementation', 'Implementation'], ['warning', 'Warnings']]),
-      seg('status', [['all', 'Any'], ['open', 'Open'], ['decided', 'Decided'], ['superseded', 'Replaced']]),
-      h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => { f.iteration = e.target.value; render(); } },
+      h('select', { class: 'input', style: { width: 'auto', maxWidth: '320px' }, onchange: (e) => { f.iteration = e.target.value; render(); } },
         h('option', { value: 'all', selected: f.iteration === 'all' }, 'All iterations'),
         h('option', { value: 'any', selected: f.iteration === 'any' }, 'All versions'),
         itsOf(UI.version).map((x) => h('option', { value: x.id, selected: f.iteration === x.id }, `${x.id} ${x.title}`)))),
-    h('p', { class: 'muted small' }, 'Yours: they change what can be seen from outside the product (behaviour, interfaces, performance, cost, anything irreversible). Implementation: how the result is reached; Claude decided them with a reason and you can reopen any of them. Warnings: each one you accept is recorded with your reason.'),
-    h('div', { class: 'split' },
-      h('div', { class: 'list-pane wide' }, decs.length ? decisionTable(decs) : h('div', { class: 'empty' }, 'No decisions match.')),
-      h('div', { class: 'detail-pane' }, sel ? decisionDetail(sel) : h('div', { class: 'empty' }, 'Select a decision to see its options, history and the consultations about it.'))));
+    h('div', { class: 'toolbar wrap' },
+      h('div', { class: 'seg big' }, [['open', `Pending${pending ? ' · ' + pending : ''}`], ['decided', `Decided · ${count('decided')}`],
+        ['superseded', 'Replaced'], ['all', `All · ${count('all')}`]].map(([v, l]) =>
+        h('button', { class: (status === v ? 'on' : '') + (v === 'open' && pending ? ' pend' : ''), onclick: () => { f.status = v; render(); } }, l))),
+      h('div', { class: 'grow' }),
+      seg('kind', f.kind, [['all', 'Any type'], ['user', 'Yours'], ['implementation', 'Implementation'], ['warning', 'Warnings']])),
+    deep('intermediate') ? h('p', { class: 'muted small' }, 'Yours: they change what can be seen from outside the product (behaviour, interfaces, performance, cost, anything irreversible). Implementation: how the result is reached; Claude decided them with a reason and you can reopen any of them. Warnings: each one you accept is recorded with your reason.') : null,
+    sel ? h('div', { class: 'split' }, h('div', { class: 'list-pane wide' }, table),
+      h('div', { class: 'detail-pane' }, h('div', { class: 'row' }, h('div', { class: 'grow' }),
+        h('button', { class: 'btn sm ghost', title: 'Close', onclick: () => { UI.decSel = null; render(); } }, '×')), decisionDetail(sel)))
+      : table);
 }
 
 function decisionTable(decs, compact) {
@@ -336,7 +403,7 @@ function decisionTable(decs, compact) {
       const opt = (x.options || []).find((o) => o.key === x.chosen);
       return h('tr', { class: 'click' + (UI.decSel === x.id ? ' sel' : ''), onclick: () => { UI.decSel = x.id; if (compact) location.hash = 'decisions'; render(); } },
         h('td', { class: 'mono nowrap' }, x.id), h('td', null, x.title),
-        h('td', null, x.status === 'open' ? chip('warn', 'open') : x.status === 'superseded' ? chip('idle', 'replaced' + (x.superseded_by ? ' by ' + x.superseded_by : '')) : (opt?.name || x.chosen)),
+        h('td', null, x.status === 'open' ? chip('warn', 'decide') : x.status === 'superseded' ? chip('idle', 'replaced' + (x.superseded_by ? ' by ' + x.superseded_by : '')) : (opt?.name || x.chosen)),
         h('td', null, chip(x.kind === 'user' ? 'active' : x.kind === 'warning' ? 'warn' : 'idle', (x.decided_by === 'claude' ? 'Claude · ' : '') + KIND_LABEL[x.kind])));
     })));
 }
@@ -417,7 +484,7 @@ function versionCard(v) {
     its.length ? h('table', { class: 't' }, h('tbody', null, its.map((x) => h('tr', { class: 'click', onclick: () => { UI.it = x.id; UI.version = v.id; location.hash = 'plan'; } },
       h('td', { class: 'mono' }, x.id), h('td', null, x.title), h('td', null, chip(STEP_STATE[x.step], STEP_LABEL[x.step])))))) : h('div', { class: 'muted' }, 'None.'),
     h('div', { class: 'row wrap mt' },
-      h('button', { class: 'btn sm', onclick: () => { UI.version = v.id; UI.decFilter = { kind: 'all', status: 'all', iteration: 'all' }; location.hash = 'decisions'; } }, `Decisions of ${v.label}`),
+      h('button', { class: 'btn sm', onclick: () => { UI.version = v.id; UI.decFilter = { kind: 'all', status: 'all', iteration: 'all' }; UI.decSel = null; location.hash = 'decisions'; } }, `Decisions of ${v.label}`),
       hasTag ? h('button', { class: 'btn sm', onclick: () => { UI.docTag = tag; location.hash = 'how'; } }, `How it worked in ${v.label}`) : null,
       compareControl(v),
       v.status !== 'closed' ? h('button', { class: 'btn sm', onclick: () => api('/api/version/close', { id: v.id }, (r) => `Closed and tagged ${r.tag}`) }, 'Close this version') : null),

@@ -46,7 +46,7 @@ const UI = {
   it: null,                              // iteration selected in Plan / Pipeline
   block: null,                           // block selected in Pipeline
   docBlock: null, docTag: '',            // How it works
-  decSel: null, decFilter: { kind: 'all', status: 'all', iteration: 'all' },
+  decSel: null, decFilter: { kind: 'all', status: 'auto', iteration: 'all' },
   verSel: null, compareWith: '',
   chatOpen: store.get('chatOpen', window.innerWidth > 1100 ? '1' : '0') === '1', chatRef: null, chatConsult: null, chatDraft: '',
   drafts: {},                            // unsent text per field key
@@ -60,9 +60,11 @@ const VIEWS = [
   ['pipeline', 'Pipeline', 'pipeline'],
   ['how', 'How it works', 'blocks'],
   ['decisions', 'Decisions', 'fork'],
+  ['knowledge', 'Knowledge', 'book'],
   ['versions', 'Versions', 'tag'],
 ];
 const ICONS_SVG = {
+  book: '<path d="M5 4.5h9.5a2.5 2.5 0 0 1 2.5 2.5v12.5H7.5A2.5 2.5 0 0 1 5 17V4.5z"/><path d="M5 17a2.5 2.5 0 0 1 2.5-2.5H17"/>',
   status: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="3"/>',
   pipeline: '<rect x="2.5" y="9" width="6" height="6" rx="1.5"/><rect x="15.5" y="3" width="6" height="6" rx="1.5"/><rect x="15.5" y="15" width="6" height="6" rx="1.5"/><path d="M8.5 12H11a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 1 14 6h1.5M11 12a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 0 14 18h1.5"/>',
@@ -250,7 +252,7 @@ function render() {
   const main = $('#main');
   const scroll = main.scrollTop;
   main.replaceChildren();
-  const fn = { status: viewStatus, plan: viewPlan, pipeline: viewPipeline, how: viewHow, decisions: viewDecisions,
+  const fn = { status: viewStatus, plan: viewPlan, pipeline: viewPipeline, how: viewHow, decisions: viewDecisions, knowledge: viewKnowledge,
     versions: viewVersions }[UI.view] || viewStatus;
   try { main.append(fn()); } catch (e) { main.append(h('div', { class: 'empty' }, 'This view failed to draw: ' + e.message)); console.error(e); }
   main.scrollTop = scroll;
@@ -278,9 +280,10 @@ function renderTop() {
 
 function renderNav() {
   const d = D(); const nav = $('#nav');
-  const counts = { status: d.status.actions.length, decisions: Object.values(d.decisions).filter((x) => x.status === 'open').length };
+  const counts = { status: d.status.actions.length, decisions: Object.values(d.decisions).filter((x) => x.status === 'open').length,
+    knowledge: Object.values(d.knowledge || {}).filter((k) => k.version === d.config.current_version).length };
   setKids(nav, ...VIEWS.map(([id, label, icon]) => h('button', { class: UI.view === id ? 'on' : '', onclick: () => { location.hash = id; } },
-    ic(icon, 'nav-ic'), label, counts[id] ? h('span', { class: 'count' + (id === 'status' ? ' bad' : '') }, counts[id]) : null)),
+    ic(icon, 'nav-ic'), label, counts[id] ? h('span', { class: 'count' + (id === 'status' ? ' bad' : id === 'knowledge' ? ' soft' : '') }, counts[id]) : null)),
   h('div', { class: 'grow' }),
   h('div', { class: 'foot' }, 'Ledger ' + (d.ledger_check.errors.length ? `has ${d.ledger_check.errors.length} problem(s)` : 'OK')));
 }
@@ -292,7 +295,7 @@ function renderLive() {
 }
 
 // ---------------------------------------------------------------- links between entities
-const ID_RE = /\b(RUN-\d{4}|REQ-\d{3}(?:\.[a-z])?|DEC-\d{3}|IT-\d{3}|ISS-\d{3}|NC-\d{3}|V-\d{2})\b/g;
+const ID_RE = /\b(RUN-\d{4}|REQ-\d{3}(?:\.[a-z])?|DEC-\d{3}|IT-\d{3}|ISS-\d{3}|NC-\d{3}|KN-\d{3}|V-\d{2})\b/g;
 const NO_LINK = 'a, button, input, textarea, select, option, pre, code, .nolink, svg';
 function linkify(root) {
   if (!root || !S.data) return;
@@ -318,7 +321,7 @@ function linkify(root) {
 }
 function exists(id) {
   const d = D(); const base = id.split('.')[0];
-  return !!(d.requirements[base] || d.decisions[id] || d.iterations[id] || d.issues[id] || d.notes[id] || d.versions[id]
+  return !!(d.requirements[base] || d.decisions[id] || d.iterations[id] || d.issues[id] || d.notes[id] || d.versions[id] || d.knowledge?.[id]
     || d.runs.some((r) => r.id === id));
 }
 function goto(id) {
@@ -329,6 +332,7 @@ function goto(id) {
   else if (d.versions[id]) { UI.verSel = id; location.hash = 'versions'; }
   else if (d.issues[id]) { UI.it = d.issues[id].iteration; location.hash = 'plan'; }
   else if (d.notes[id]) { showNote(id); return; }
+  else if (d.knowledge?.[id]) { UI.knSel = id; location.hash = 'knowledge'; }
   else if (id.startsWith('RUN-')) { const r = d.runs.find((x) => x.id === id); if (r) { UI.it = r.iteration; location.hash = 'pipeline'; } }
   render();
 }

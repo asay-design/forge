@@ -16,7 +16,8 @@ Principles: IDs are stable and never reused (deleted items keep theirs); YAML fo
   requirements/REQ-NNN.yaml
   decisions/DEC-NNN.yaml
   issues/ISS-NNN.yaml
-  notes/NC-NNN.yaml          consultation summaries
+  notes/NC-NNN.yaml          consultation summaries (with the knowledge and applied actions they produced)
+  knowledge/KN-NNN.yaml      what the chat taught: title, topic, body, version, iteration, question, consult, note, history
   docs/index.yaml, docs/<block>.md      How it works
   pipelines/PIPE-IT-NNN.yaml
   runs/RUN-NNNN/             run.yaml, events.jsonl, pipeline.snapshot.yaml, prompts/, logs/, results/
@@ -152,3 +153,20 @@ checks:
 ## Tokens
 
 Usage is always split into `input`, `output`, `cache_read`, `cache_write`. Budgets compare raw totals. The status also shows a cost-weighted figure (cache reads ×0.1, cache writes ×1.25, output ×5).
+
+
+## Knowledge (KN-NNN)
+
+Written as soon as a chat answer teaches something the user will want to find again (a concept, a
+technology, where something comes from). Fields: `title`, `topic`, `body` (Markdown), `version` (when it was
+taught), `iteration`/`ref` (what the question was about), `question`, `consult`, `note` (the NC written when
+the consultation closed), `date`, `by: claude`, optional `edited` and `history` (earlier wordings; only entries
+of the current version are extended, older versions keep what they taught). Removed entries move to
+`trash/knowledge/` and their IDs are never reused.
+
+## Chat actions
+
+A chat answer may carry proposed `actions` (`new_version`, `new_iteration`, `edit_requirement`,
+`reopen_decision`, `set_budget`, `resume_run`, `drop_iteration`). They are stored in the open consultation
+with `status: proposed` and change nothing until the user applies one, which runs the same handler as the
+board's button. Deciding the user's decisions, approving, building and accepting are never actions.
