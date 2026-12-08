@@ -95,10 +95,12 @@ def test_migrate_weather_app_example(env):
     assert s["usage"]["version_total"] > 0  # v1 run tokens still count
 
 
-FORGE_TEST = os.path.expanduser("path/to/my-project/.forge")
+# A real Forge v1 project to migrate a copy of: set FORGE_V1_PROJECT to its folder (the one holding .forge/).
+FORGE_TEST = os.path.join(os.path.expanduser(os.environ.get("FORGE_V1_PROJECT", "")), ".forge") \
+    if os.environ.get("FORGE_V1_PROJECT") else ""
 
 
-@pytest.mark.skipif(not os.path.isdir(FORGE_TEST), reason="no forge-test project on this machine")
+@pytest.mark.skipif(not FORGE_TEST or not os.path.isdir(FORGE_TEST), reason="set FORGE_V1_PROJECT to a Forge v1 project")
 def test_migrate_a_copy_of_forge_test(env):
     src = FORGE_TEST
     shutil.copytree(src, env.path(".forge"), ignore=shutil.ignore_patterns(".git"))

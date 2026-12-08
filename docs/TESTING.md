@@ -7,7 +7,7 @@ Steps marked **◆** spend tokens from your Claude plan. Everything else is free
 ```bash
 cd path/to/forge && .venv/bin/pytest
 ```
-- [ ] A1 · All tests pass (3 skipped unless `FORGE_TOOL_TESTS=1`).
+- [ ] A1 · All tests pass (3 skipped unless `FORGE_TOOL_TESTS=1`; the v1 migration test needs `FORGE_V1_PROJECT=path/to/a/v1/project`).
 - [ ] A2 · `FORGE_TOOL_TESTS=1 .venv/bin/pytest -k real_tool`: Vivado synthesis, Unity EditMode and Blender checks run for real.
 
 ## B · The demo board (free)
@@ -47,7 +47,7 @@ Set `defaults.agent` to `haiku · low` in `.forge/forge.yaml` to keep it cheap.
 ## D · Migrate a v1 project (free)
 
 ```bash
-cd path/to/my-project && python3 ~/.claude/skills/forge/scripts/forge.py migrate
+cd path/to/your-v1-project && python3 ~/.claude/skills/forge/scripts/forge.py migrate
 python3 ~/.claude/skills/forge/scripts/forge.py migrate --apply && python3 ~/.claude/skills/forge/scripts/forge.py board --port 7778
 ```
 - [ ] D1 · The dry run lists the changes and changes nothing.
